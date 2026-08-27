@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.env.local
+*.log
+
+# The Android project is regenerated fresh by the CI workflow on every
+# build (via `npx cap add android`) — nothing here needs to be committed.
+android/
