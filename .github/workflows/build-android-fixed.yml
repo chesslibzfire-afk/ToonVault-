@@ -1,0 +1,72 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web dependencies and build
+        run: |
+          npm install
+          npm run build
+
+      - name: Generate Android project (regenerated fresh every build, not committed)
+        run: npx cap add android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install required Android SDK platform & build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Use a fixed debug signing key (so new builds install over old ones)
+        run: |
+          mkdir -p ~/.android
+          echo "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" | base64 -d > ~/.android/debug.keystore
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK with a friendly name
+        run: |
+          mkdir -p output
+          cp android/app/build/outputs/apk/debug/app-debug.apk output/cartoon-verse-daily.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cartoon-verse-daily-apk
+          path: output/cartoon-verse-daily.apk
+
+      - name: Publish to the "latest" release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: latest
+          name: "Latest build"
+          body: "Automatically built from the latest push to main. Debug build — not signed for the Play Store, just for installing directly on your own device."
+          artifacts: output/cartoon-verse-daily.apk
+          allowUpdates: true
+          replacesArtifacts: true
+          token: ${{ secrets.GITHUB_TOKEN }}
