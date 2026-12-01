@@ -1,0 +1,442 @@
+// Renders a clip INSIDE the comic-book 9:16 story card and records it as a playable video.
+//
+//   canvas 720x1280  <-  soft scene-colour backdrop + comic card + the live <video> frame
+//   canvas.captureStream(30) + the clip's audio  ->  MediaRecorder  ->  .mp4 (or .webm fallback)
+const INK = "#14140f";
+const PAPER = "#FAF9F5";
+const YELLOW = "#FFD93B";
+const W = 720;
+const H = 1280;
+
+/* ------------------------------ helpers ------------------------------ */
+
+function loadImage(src, timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const t = setTimeout(() => resolve(null), timeoutMs);
+    img.onload = () => { clearTimeout(t); resolve(img); };
+    img.onerror = () => { clearTimeout(t); resolve(null); };
+    img.src = src;
+  });
+}
+
+const imgW = (img) => img.naturalWidth || img.width;
+const imgH = (img) => img.naturalHeight || img.height;
+
+function coverDraw(g, img, w, h) {
+  const s = Math.max(w / imgW(img), h / imgH(img));
+  const dw = imgW(img) * s;
+  const dh = imgH(img) * s;
+  g.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+}
+
+// Vivid, bright pixels count more, so the backdrop picks the scene's colour, not its shadows.
+function dominantColor(img) {
+  const c = document.createElement("canvas");
+  c.width = 16;
+  c.height = 16;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, 16, 16);
+  const d = g.getImageData(0, 0, 16, 16).data;
+  let r = 0, gr = 0, b = 0, wsum = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]);
+    const mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    const sat = mx ? (mx - mn) / mx : 0;
+    const w = 0.15 + (sat * mx) / 255;
+    r += d[i] * w;
+    gr += d[i + 1] * w;
+    b += d[i + 2] * w;
+    wsum += w;
+  }
+  if (!wsum) return [255, 217, 59];
+  let out = [r / wsum, gr / wsum, b / wsum];
+  const lum = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+  if (lum < 70) {
+    const f = 70 / Math.max(lum, 1);
+    out = out.map((v) => Math.min(255, v * f));
+  }
+  return out.map(Math.round);
+}
+
+function waitForEvent(el, names, timeoutMs, message) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      names.forEach((n) => el.removeEventListener(n, ok));
+      el.removeEventListener("error", bad);
+    };
+    const ok = () => { cleanup(); resolve(); };
+    const bad = () => { cleanup(); reject(new Error(message)); };
+    const timer = setTimeout(bad, timeoutMs);
+    names.forEach((n) => el.addEventListener(n, ok));
+    el.addEventListener("error", bad);
+    if (el.readyState >= 2) ok();
+  });
+}
+
+// Prefer MP4 (Instagram/WhatsApp accept it); fall back to WebM when the phone can't record MP4.
+function pickMimeType() {
+  if (typeof MediaRecorder === "undefined") return null;
+  const candidates = [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4;codecs=avc1",
+    "video/mp4",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+  ];
+  const ok = (t) => {
+    try {
+      return MediaRecorder.isTypeSupported(t);
+    } catch (e) {
+      return false;
+    }
+  };
+  return candidates.find(ok) || "";
+}
+
+/* ------------------------------ card layout ------------------------------ */
+
+// The card hugs the clip's shape (wide cartoon clip = short card, phone recording = tall card)
+function layout(aspect, hasMood) {
+  const pad = 24;
+  const cardX = 48;
+  const cardW = 624;
+  const mediaW = cardW - pad * 2;
+  const mediaH = Math.round(Math.min(800, Math.max(330, mediaW / aspect)));
+  const infoH = 56 + (hasMood ? 22 + 52 : 0) + 28 + 44 + 26;
+  const cardH = pad + mediaH + 22 + infoH;
+  const cardY = Math.round((H - cardH) / 2);
+  return { cardX, cardY, cardW, cardH, mediaX: cardX + pad, mediaY: cardY + pad, mediaW, mediaH, infoY: cardY + pad + mediaH + 22 };
+}
+
+function fitText(g, text, font, maxW, startPx, minPx) {
+  let px = startPx;
+  let out = text;
+  do {
+    g.font = font(px);
+    px -= 2;
+  } while (g.measureText(out).width > maxW && px >= minPx);
+  if (g.measureText(out).width > maxW) {
+    while (out.length > 3 && g.measureText(out + "…").width > maxW) out = out.slice(0, -1);
+    out += "…";
+  }
+  return out;
+}
+
+// Everything that doesn't move is painted once; each video frame just stamps it and adds the clip.
+function drawStatic(g, L, d) {
+  const display = "Bangers, Impact, sans-serif";
+  const mono = "'Space Mono', monospace";
+
+  g.fillStyle = `rgb(${d.dom.map((v) => Math.round(v * 0.5)).join(",")})`;
+  g.fillRect(0, 0, W, H);
+  if (d.img) {
+    const tiny = document.createElement("canvas");
+    tiny.width = 18;
+    tiny.height = 32;
+    coverDraw(tiny.getContext("2d"), d.img, 18, 32);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = "high";
+    g.globalAlpha = 0.55;
+    g.drawImage(tiny, 0, 0, W, H);
+    g.globalAlpha = 1;
+  }
+  const wash = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, 900);
+  wash.addColorStop(0, `rgba(${d.dom[0]},${d.dom[1]},${d.dom[2]},0.4)`);
+  wash.addColorStop(1, "rgba(10,10,12,0.6)");
+  g.fillStyle = wash;
+  g.fillRect(0, 0, W, H);
+  g.fillStyle = "rgba(255,255,255,0.05)";
+  for (let y = 12; y < H; y += 24) {
+    for (let x = 12; x < W; x += 24) {
+      g.beginPath();
+      g.arc(x, y, 2, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  // comic card: hard shadow, paper, ink border
+  g.fillStyle = INK;
+  g.fillRect(L.cardX + 12, L.cardY + 12, L.cardW, L.cardH);
+  g.fillStyle = PAPER;
+  g.fillRect(L.cardX, L.cardY, L.cardW, L.cardH);
+  g.strokeStyle = INK;
+  g.lineWidth = 6;
+  g.strokeRect(L.cardX, L.cardY, L.cardW, L.cardH);
+  g.fillStyle = "#000";
+  g.fillRect(L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+
+  g.textBaseline = "middle";
+  g.textAlign = "left";
+
+  // show badge (yellow) + capture date
+  const dateW = 250;
+  const badgeText = fitText(g, d.title, (px) => `${px}px ${display}`, L.mediaW - dateW - 60, 40, 24);
+  const bw = g.measureText(badgeText).width + 36;
+  g.fillStyle = YELLOW;
+  g.fillRect(L.mediaX, L.infoY, bw, 56);
+  g.strokeStyle = INK;
+  g.lineWidth = 3;
+  g.strokeRect(L.mediaX, L.infoY, bw, 56);
+  g.fillStyle = INK;
+  g.fillText(badgeText, L.mediaX + 18, L.infoY + 30);
+  g.textAlign = "right";
+  g.font = `bold 22px ${mono}`;
+  g.fillText(d.dateText, L.mediaX + L.mediaW, L.infoY + 30);
+
+  // mood
+  let y = L.infoY + 56;
+  if (d.mood) {
+    y += 22;
+    const label = `${d.mood.icon} ${d.mood.label}`;
+    g.textAlign = "left";
+    g.font = `bold 26px ${mono}`;
+    const mw = g.measureText(label).width + 40;
+    g.fillStyle = "#ffffff";
+    g.fillRect(L.mediaX, y, mw, 52);
+    g.strokeStyle = INK;
+    g.lineWidth = 3;
+    g.strokeRect(L.mediaX, y, mw, 52);
+    g.fillStyle = INK;
+    g.fillText(label, L.mediaX + 20, y + 27);
+    y += 52;
+  }
+
+  // stamp
+  const stampY = L.cardY + L.cardH - 26;
+  g.fillStyle = INK;
+  g.fillRect(L.mediaX, stampY - 50, L.mediaW, 3);
+  g.textAlign = "center";
+  g.font = `34px ${display}`;
+  if ("letterSpacing" in g) g.letterSpacing = "3px";
+  g.fillText("CARTOON-VERSE VAULT", W / 2, stampY - 22);
+  if ("letterSpacing" in g) g.letterSpacing = "0px";
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+}
+
+function drawFrame(g, staticCanvas, L, video) {
+  g.drawImage(staticCanvas, 0, 0);
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return;
+  // object-fit: cover
+  const s = Math.max(L.mediaW / vw, L.mediaH / vh);
+  const sw = L.mediaW / s;
+  const sh = L.mediaH / s;
+  g.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+  g.strokeStyle = INK;
+  g.lineWidth = 4;
+  g.strokeRect(L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+}
+
+/* ------------------------------ main ------------------------------ */
+
+// opts: { title, mood: {icon,label}|null, onProgress(pct, seconds, totalSeconds), maxSeconds = 600, signal }
+// Resolves { blob, mimeType, ext, seconds, trimmed, hasAudio }. Rejects with a readable Error.
+export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
+  const { title = "Cartoon-Verse", mood = null, onProgress = () => {}, maxSeconds = 600, signal } = opts;
+  if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
+  const throwIfAborted = () => {
+    if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError");
+  };
+  throwIfAborted();
+
+  const url = URL.createObjectURL(videoBlob);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.setAttribute("playsinline", "");
+  video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
+  document.body.appendChild(video);
+
+  let raf = 0;
+  let wakeLock = null;
+  let onVisibility = null;
+  let recorder = null;
+  let audioCtx = null;
+  const liveTracks = [];
+
+  try {
+    video.src = url;
+    await waitForEvent(video, ["loadeddata"], 10000, "This phone couldn't open that video to frame it.");
+    throwIfAborted();
+    if (!video.videoWidth) throw new Error("This phone can't decode this video format, so it can't be framed.");
+
+    const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : maxSeconds;
+    const limit = Math.min(duration, maxSeconds);
+    const trimmed = duration > maxSeconds + 0.25;
+    // Long clips get a lighter bitrate so a 2-minute video stays a manageable size to send
+    const videoBps = limit > 60 ? 2500000 : 4000000;
+
+    try {
+      await Promise.all([document.fonts.load("40px Bangers"), document.fonts.load("bold 22px 'Space Mono'")]);
+    } catch (e) { /* fonts unavailable: fallbacks are set in the font stacks */ }
+    const thumbImg = scene.thumb ? await loadImage(scene.thumb) : null;
+    const dom = thumbImg ? dominantColor(thumbImg) : [255, 217, 59];
+    const dateText = new Date(scene.ts || Date.now()).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+
+    const L = layout(video.videoWidth / video.videoHeight, !!mood);
+    const staticCanvas = document.createElement("canvas");
+    staticCanvas.width = W;
+    staticCanvas.height = H;
+    drawStatic(staticCanvas.getContext("2d"), L, { dom, img: thumbImg, title, dateText, mood });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const g = canvas.getContext("2d");
+
+    // Sound: route the clip's audio into the recording only (never out of the speakers),
+    // and fall back to the element's own captureStream audio.
+    let audioTracks = [];
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        const node = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        node.connect(dest);
+        audioTracks = dest.stream.getAudioTracks();
+        if (audioTracks.length) video.muted = false;
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      }
+    } catch (e) {
+      audioTracks = [];
+    }
+    if (!audioTracks.length) {
+      try {
+        audioTracks = video.captureStream ? video.captureStream().getAudioTracks() : [];
+      } catch (e) {
+        audioTracks = [];
+      }
+    }
+
+    drawFrame(g, staticCanvas, L, video); // first frame is ready before recording starts
+    const canvasStream = canvas.captureStream(30);
+    liveTracks.push(...canvasStream.getVideoTracks(), ...audioTracks);
+    const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
+
+    const mimeType = pickMimeType();
+    const recOptions = { videoBitsPerSecond: videoBps, audioBitsPerSecond: 128000 };
+    if (mimeType) recOptions.mimeType = mimeType;
+    recorder = new MediaRecorder(combined, recOptions);
+    const chunks = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size) chunks.push(e.data);
+    };
+    const stopped = new Promise((resolve, reject) => {
+      recorder.onstop = resolve;
+      recorder.onerror = (e) => reject((e && e.error) || new Error("Recording failed."));
+    });
+    recorder.start(500);
+
+    // Keep the screen on for the whole render (a 2-minute clip takes 2 minutes), and if the
+    // person switches apps, pause the video and the recorder, then carry on where they left off.
+    const takeWakeLock = async () => {
+      try {
+        if (navigator.wakeLock && navigator.wakeLock.request) wakeLock = await navigator.wakeLock.request("screen");
+      } catch (e) {
+        wakeLock = null;
+      }
+    };
+    await takeWakeLock();
+    const t0 = performance.now();
+    let hiddenAt = 0;
+    let hiddenMs = 0;
+    let lastT = -1;
+    let lastAdvance = t0;
+    onVisibility = async () => {
+      if (document.hidden) {
+        hiddenAt = performance.now();
+        try { video.pause(); } catch (e) { /* ignore */ }
+        try { if (recorder && recorder.state === "recording") recorder.pause(); } catch (e) { /* ignore */ }
+      } else {
+        if (hiddenAt) hiddenMs += performance.now() - hiddenAt;
+        hiddenAt = 0;
+        lastAdvance = performance.now();
+        try { if (recorder && recorder.state === "paused") recorder.resume(); } catch (e) { /* ignore */ }
+        try { await video.play(); } catch (e) { /* ignore */ }
+        takeWakeLock();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    try {
+      await video.play();
+    } catch (e) {
+      video.muted = true; // autoplay policy: play silently rather than not at all
+      await video.play();
+    }
+
+    await new Promise((resolve, reject) => {
+      let lastPct = -1;
+      const tick = () => {
+        try {
+          throwIfAborted();
+          drawFrame(g, staticCanvas, L, video);
+          const t = video.currentTime;
+          const now = performance.now();
+          if (t > lastT + 0.01) {
+            lastT = t;
+            lastAdvance = now;
+          }
+          const pct = Math.min(99, Math.floor((t / limit) * 100));
+          if (pct !== lastPct) {
+            lastPct = pct;
+            onProgress(pct, Math.min(t, limit), limit);
+          }
+          if (t >= limit - 0.04 || video.ended) return resolve();
+          if (!document.hidden) {
+            if (now - lastAdvance > 10000) throw new Error("Rendering stalled. Keep the app open while the video renders.");
+            if (now - t0 - hiddenMs > limit * 1000 + 20000) throw new Error("Rendering took too long.");
+          }
+          raf = requestAnimationFrame(tick);
+        } catch (e) {
+          reject(e);
+        }
+      };
+      raf = requestAnimationFrame(tick);
+    });
+
+    video.pause();
+    drawFrame(g, staticCanvas, L, video);
+    try {
+      if (recorder.requestData) recorder.requestData();
+    } catch (e) { /* ignore */ }
+    recorder.stop();
+    await stopped;
+    onProgress(100, limit, limit);
+
+    const type = (recorder.mimeType || mimeType || "video/webm").split(";")[0];
+    const blob = new Blob(chunks, { type });
+    if (!blob.size) throw new Error("The recording came out empty. Try again.");
+    return { blob, mimeType: type, ext: type.includes("mp4") ? ".mp4" : ".webm", seconds: Math.round(limit), trimmed, hasAudio: audioTracks.length > 0 };
+  } finally {
+    cancelAnimationFrame(raf);
+    if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+    try {
+      if (wakeLock) wakeLock.release();
+    } catch (e) { /* ignore */ }
+    try {
+      if (recorder && recorder.state !== "inactive") recorder.stop();
+    } catch (e) { /* ignore */ }
+    liveTracks.forEach((t) => {
+      try {
+        t.stop();
+      } catch (e) { /* ignore */ }
+    });
+    try {
+      if (audioCtx) audioCtx.close();
+    } catch (e) { /* ignore */ }
+    try {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    } catch (e) { /* ignore */ }
+    video.remove();
+    URL.revokeObjectURL(url);
+  }
+}
