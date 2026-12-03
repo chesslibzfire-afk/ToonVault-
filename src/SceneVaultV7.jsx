@@ -957,6 +957,8 @@ function ShareModal({ scene, show, onClose }) {
   const [renderPct, setRenderPct] = useState(null); // null = not rendering
   const [renderInfo, setRenderInfo] = useState(null); // { t, total } seconds
   const [framed, setFramed] = useState(null); // { url, file } once the story video is ready
+    const [clipMode, setClipMode] = useState("ig15");
+
   const abortRef = useRef(null);
   const framedUrlRef = useRef(null);
   const aliveRef = useRef(true);
@@ -1030,7 +1032,11 @@ function ShareModal({ scene, show, onClose }) {
         setClipReady(false);
         setMsg("The clip file isn't stored on this phone any more.");
       } else {
-        const res = await renderFramedStoryVideo(scene, blob, { title, mood, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
+                    const startOffset = clipMode === "ig15_part2" ? 15 : 0;
+      const maxSeconds = clipMode === "full" ? 600 : 15;
+      const res = await renderFramedStoryVideo(scene, blob, { title, mood, startOffset, maxSeconds, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
+ });
+;
         if (!aliveRef.current || ac.signal.aborted) return;
         const file = new File([res.blob], `cartoon-verse-${slug}-story${res.ext}`, { type: res.mimeType });
         const url = URL.createObjectURL(res.blob);
@@ -1126,6 +1132,19 @@ function ShareModal({ scene, show, onClose }) {
           </div>
         )}
       </div>
+      {!rendering && isVideo && clipReady && !framed && (
+        <div onClick={stop} style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
+          {[
+            { id: "ig15", label: "15s IG (Pt 1)" },
+            ...(scene.duration > 15 ? [{ id: "ig15_part2", label: "15s IG (Pt 2)" }] : []),
+            { id: "full", label: "Full Clip" },
+          ].map((opt) => (
+            <button key={opt.id} onClick={() => setClipMode(opt.id)} style={{ fontFamily: F.mono, fontSize: 11, fontWeight: 700, padding: "4px 10px", border: "2px solid #FAF9F5", background: clipMode === opt.id ? C.yellow : "transparent", color: clipMode === opt.id ? C.ink : "#FAF9F5", cursor: "pointer" }}>
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {rendering ? (
         <div onClick={stop} style={{ width: "min(340px, 100%)", textAlign: "center" }}>
