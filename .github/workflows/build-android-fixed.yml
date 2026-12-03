@@ -44,8 +44,8 @@ jobs:
           mkdir -p ~/.android
           rm -f ~/.android/debug.keystore
           keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -startdate "2025/01/01 00:00:00" -dname "CN=Android Debug,O=Android,C=US"
-       - name: Bump versionCode for seamless updates
-         run: |
+      - name: Bump versionCode for seamless updates
+        run: |
           sed -i -E "s/(versionCode[[:space:]]*=?[[:space:]]*)1/\1${{ github.run_number }}/" android/app/build.gradle
           sed -i -E "s/(versionName[[:space:]]*=?[[:space:]]*)\"1\.0\"/\1\"1.0.${{ github.run_number }}\"/" android/app/build.gradle
           grep -E "versionCode|versionName" android/app/build.gradle
