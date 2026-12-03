@@ -1,4 +1,5 @@
-// Renders a clip INSIDE the comic-book 9:16 story card and records it as a playable video.
+import { Muxer, ArrayBufferTarget } from "mp4-muxer";
+.
 //
 //   canvas 720x1280  <-  soft scene-colour backdrop + comic card + the live <video> frame
 //   canvas.captureStream(30) + the clip's audio  ->  MediaRecorder  ->  .mp4 (or .webm fallback)
@@ -232,6 +233,39 @@ function drawFrame(g, staticCanvas, L, video) {
 }
 
 /* ------------------------------ main ------------------------------ */
+async function renderWithWebCodecs(video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted) {
+  if (typeof VideoEncoder === "undefined") return null;
+  const cfg = { codec: "avc1.42001f", width: W, height: H, bitrate: 2500000, framerate: 30 };
+  const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+  if (!sup.supported) return null;
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({ target, video: { codec: "avc", width: W, height: H }, fastStart: "in-memory" });
+  const g = canvas.getContext("2d");
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (e) => { throw e; },
+  });
+  encoder.configure(cfg);
+
+  const fps = 30;
+  const totalFrames = Math.max(1, Math.round(limit * fps));
+  for (let i = 0; i < totalFrames; i++) {
+    throwIfAborted();
+    const t = Math.min(limit, i / fps);
+    video.currentTime = safeOffset + t;
+    await new Promise((res) => { const tm = setTimeout(res, 400); video.onseeked = () => { clearTimeout(tm); res(); }; });
+    drawFrame(g, staticCanvas, L, video);
+    const frame = new VideoFrame(canvas, { timestamp: Math.round(t * 1_000_000), duration: Math.round(1_000_000 / fps) });
+    encoder.encode(frame, { keyFrame: i % 30 === 0 });
+    frame.close();
+    if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, limit);
+  }
+  await encoder.flush();
+  encoder.close();
+  muxer.finalize();
+  return new Blob([target.buffer], { type: "video/mp4" });
+}
 
 // opts: { title, mood: {icon,label}|null, onProgress(pct, seconds, totalSeconds), maxSeconds = 600, signal }
 // Resolves { blob, mimeType, ext, seconds, trimmed, hasAudio }. Rejects with a readable Error.
@@ -295,6 +329,11 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     canvas.width = W;
     canvas.height = H;
     const g = canvas.getContext("2d");
+    const wcBlob = await renderWithWebCodecs(video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted).catch(() => null);
+    if (wcBlob && wcBlob.size > 1000) {
+      onProgress(100, limit, limit);
+      return { blob: wcBlob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(limit), trimmed, hasAudio: false };
+    }
 
     // Sound: route the clip's audio into the recording only (never out of the speakers),
     // and fall back to the element's own captureStream audio.
