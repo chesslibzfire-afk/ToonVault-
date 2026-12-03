@@ -1,8 +1,10 @@
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
 
+// Renders a clip INSIDE the comic-book 9:16 story card and records it as a playable video.
 //
 //   canvas 720x1280  <-  soft scene-colour backdrop + comic card + the live <video> frame
-//   canvas.captureStream(30) + the clip's audio  ->  MediaRecorder  ->  .mp4 (or .webm fallback)
+//   WebCodecs (VideoEncoder + AudioEncoder + Mp4Muxer) -> real .mp4 with exact moov duration
+//   Fallback: canvas.captureStream(30) + MediaRecorder
 const INK = "#14140f";
 const PAPER = "#FAF9F5";
 const YELLOW = "#FFD93B";
@@ -98,14 +100,13 @@ function pickMimeType() {
 
 /* ------------------------------ card layout ------------------------------ */
 
-// The card hugs the clip's shape (wide cartoon clip = short card, phone recording = tall card)
-function layout(aspect, hasMood) {
+function layout(aspect, hasMoodOrEp) {
   const pad = 24;
   const cardX = 48;
   const cardW = 624;
   const mediaW = cardW - pad * 2;
   const mediaH = Math.round(Math.min(800, Math.max(330, mediaW / aspect)));
-  const infoH = 56 + (hasMood ? 22 + 52 : 0) + 28 + 44 + 26;
+  const infoH = 56 + (hasMoodOrEp ? 22 + 52 : 0) + 28 + 44 + 26;
   const cardH = pad + mediaH + 22 + infoH;
   const cardY = Math.round((H - cardH) / 2);
   return { cardX, cardY, cardW, cardH, mediaX: cardX + pad, mediaY: cardY + pad, mediaW, mediaH, infoY: cardY + pad + mediaH + 22 };
@@ -125,7 +126,6 @@ function fitText(g, text, font, maxW, startPx, minPx) {
   return out;
 }
 
-// Everything that doesn't move is painted once; each video frame just stamps it and adds the clip.
 function drawStatic(g, L, d) {
   const display = "Bangers, Impact, sans-serif";
   const mono = "'Space Mono', monospace";
@@ -172,8 +172,8 @@ function drawStatic(g, L, d) {
   g.textAlign = "left";
 
   // show badge (yellow) + capture date
-  const dateW = 250;
-  const badgeText = fitText(g, d.title, (px) => `${px}px ${display}`, L.mediaW - dateW - 60, 40, 24);
+  const dateW = 220;
+  const badgeText = fitText(g, d.title, (px) => `${px}px ${display}`, L.mediaW - dateW - 30, 40, 24);
   const bw = g.measureText(badgeText).width + 36;
   g.fillStyle = YELLOW;
   g.fillRect(L.mediaX, L.infoY, bw, 56);
@@ -183,24 +183,47 @@ function drawStatic(g, L, d) {
   g.fillStyle = INK;
   g.fillText(badgeText, L.mediaX + 18, L.infoY + 30);
   g.textAlign = "right";
-  g.font = `bold 22px ${mono}`;
+  g.font = `bold 21px ${mono}`;
   g.fillText(d.dateText, L.mediaX + L.mediaW, L.infoY + 30);
 
-  // mood
+  // second row: mood badge (left, tinted) + episode tag pill (right, dark ink)
   let y = L.infoY + 56;
-  if (d.mood) {
+  const epClean = (d.episodeTag || "").trim();
+  if (d.mood || epClean) {
     y += 22;
-    const label = `${d.mood.icon} ${d.mood.label}`;
-    g.textAlign = "left";
-    g.font = `bold 26px ${mono}`;
-    const mw = g.measureText(label).width + 40;
-    g.fillStyle = "#ffffff";
-    g.fillRect(L.mediaX, y, mw, 52);
-    g.strokeStyle = INK;
-    g.lineWidth = 3;
-    g.strokeRect(L.mediaX, y, mw, 52);
-    g.fillStyle = INK;
-    g.fillText(label, L.mediaX + 20, y + 27);
+    let moodRightEdge = L.mediaX;
+    if (d.mood) {
+      const label = `${d.mood.icon} ${d.mood.label}`;
+      g.textAlign = "left";
+      g.font = `bold 24px ${mono}`;
+      const maxMoodW = epClean ? L.mediaW - 190 : L.mediaW;
+      const fittedMood = fitText(g, label, (px) => `bold ${px}px ${mono}`, maxMoodW - 36, 24, 18);
+      const mw = g.measureText(fittedMood).width + 36;
+      g.fillStyle = d.mood.color || "#ffffff";
+      g.fillRect(L.mediaX, y, mw, 52);
+      g.strokeStyle = INK;
+      g.lineWidth = 3;
+      g.strokeRect(L.mediaX, y, mw, 52);
+      g.fillStyle = INK;
+      g.fillText(fittedMood, L.mediaX + 18, y + 27);
+      moodRightEdge = L.mediaX + mw + 12;
+    }
+    if (epClean) {
+      g.font = `bold 23px ${mono}`;
+      const availEpW = Math.max(120, L.mediaX + L.mediaW - moodRightEdge);
+      const fittedEp = fitText(g, epClean, (px) => `bold ${px}px ${mono}`, availEpW - 28, 23, 17);
+      const ew = g.measureText(fittedEp).width + 28;
+      const ex = d.mood ? L.mediaX + L.mediaW - ew : L.mediaX;
+      g.fillStyle = INK;
+      g.fillRect(ex, y, ew, 52);
+      g.strokeStyle = INK;
+      g.lineWidth = 3;
+      g.strokeRect(ex, y, ew, 52);
+      g.fillStyle = YELLOW;
+      g.textAlign = "center";
+      g.fillText(fittedEp, ex + ew / 2, y + 27);
+      g.textAlign = "left";
+    }
     y += 52;
   }
 
@@ -222,7 +245,6 @@ function drawFrame(g, staticCanvas, L, video) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (!vw || !vh) return;
-  // object-fit: cover
   const s = Math.max(L.mediaW / vw, L.mediaH / vh);
   const sw = L.mediaW / s;
   const sh = L.mediaH / s;
@@ -232,17 +254,21 @@ function drawFrame(g, staticCanvas, L, video) {
   g.strokeRect(L.mediaX, L.mediaY, L.mediaW, L.mediaH);
 }
 
-/* ------------------------------ main ------------------------------ */
-async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted) {
+/* ------------------------------ WebCodecs + Mp4Muxer ------------------------------ */
 
+async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted) {
   if (typeof VideoEncoder === "undefined") return null;
   const cfg = { codec: "avc1.42001f", width: W, height: H, bitrate: 2500000, framerate: 30 };
   const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
   if (!sup.supported) return null;
 
   const target = new ArrayBufferTarget();
-    const muxer = new Muxer({ target, video: { codec: "avc", width: W, height: H }, audio: { codec: "aac", numberOfChannels: 2, sampleRate: 44100 }, fastStart: "in-memory" });
-
+  const muxer = new Muxer({
+    target,
+    video: { codec: "avc", width: W, height: H },
+    audio: { codec: "aac", numberOfChannels: 2, sampleRate: 44100 },
+    fastStart: "in-memory",
+  });
   const g = canvas.getContext("2d");
   const encoder = new VideoEncoder({
     output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
@@ -256,13 +282,18 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
     throwIfAborted();
     const t = Math.min(limit, i / fps);
     video.currentTime = safeOffset + t;
-    await new Promise((res) => { const tm = setTimeout(res, 400); video.onseeked = () => { clearTimeout(tm); res(); }; });
+    await new Promise((res) => {
+      const tm = setTimeout(res, 400);
+      video.onseeked = () => { clearTimeout(tm); res(); };
+    });
     drawFrame(g, staticCanvas, L, video);
     const frame = new VideoFrame(canvas, { timestamp: Math.round(t * 1_000_000), duration: Math.round(1_000_000 / fps) });
     encoder.encode(frame, { keyFrame: i % 30 === 0 });
     frame.close();
     if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, limit);
-  }  let hasAudio = false;
+  }
+
+  let hasAudio = false;
   try {
     if (typeof AudioEncoder !== "undefined") {
       const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
@@ -272,35 +303,43 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
       const aEnc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: () => {} });
       aEnc.configure({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 44100, bitrate: 128000 });
       const startSample = Math.floor(safeOffset * 44100);
-      const totalSamples = Math.min(audioBuf.length - startSample, Math.floor(limit * 44100));
+      const totalSamples = Math.max(0, Math.min(audioBuf.length - startSample, Math.floor(limit * 44100)));
       const step = 1024;
       for (let off = 0; off < totalSamples; off += step) {
         const len = Math.min(step, totalSamples - off);
         const planar = new Float32Array(len * 2);
         planar.set(audioBuf.getChannelData(0).subarray(startSample + off, startSample + off + len), 0);
         planar.set(audioBuf.getChannelData(ch > 1 ? 1 : 0).subarray(startSample + off, startSample + off + len), len);
-        const ad = new AudioData({ format: "f32-planar", sampleRate: 44100, numberOfFrames: len, numberOfChannels: 2, timestamp: Math.round((off / 44100) * 1_000_000), data: planar });
+        const ad = new AudioData({
+          format: "f32-planar",
+          sampleRate: 44100,
+          numberOfFrames: len,
+          numberOfChannels: 2,
+          timestamp: Math.round((off / 44100) * 1_000_000),
+          data: planar,
+        });
         aEnc.encode(ad);
         ad.close();
       }
       await aEnc.flush();
       aEnc.close();
-      hasAudio = true;
+      hasAudio = totalSamples > 0;
     }
-  } catch (e) { hasAudio = false; }
+  } catch (e) {
+    hasAudio = false;
+  }
 
   await encoder.flush();
   encoder.close();
   muxer.finalize();
-    return { blob: new Blob([target.buffer], { type: "video/mp4" }), hasAudio };
-
+  return { blob: new Blob([target.buffer], { type: "video/mp4" }), hasAudio };
 }
 
-// opts: { title, mood: {icon,label}|null, onProgress(pct, seconds, totalSeconds), maxSeconds = 600, signal }
-// Resolves { blob, mimeType, ext, seconds, trimmed, hasAudio }. Rejects with a readable Error.
+/* ------------------------------ main ------------------------------ */
+
+// opts: { title, mood: {icon,label,color}|null, episodeTag, onProgress(pct, seconds, totalSeconds), startOffset = 0, maxSeconds = 600, signal }
 export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
-  const { title = "Cartoon-Verse", mood = null, onProgress = () => {},startOffset = 0, maxSeconds = 600, signal } = opts;
-  if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
+  const { title = "Cartoon-Verse", mood = null, episodeTag = "", onProgress = () => {}, startOffset = 0, maxSeconds = 600, signal } = opts;
   const throwIfAborted = () => {
     if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError");
   };
@@ -328,45 +367,48 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     throwIfAborted();
     if (!video.videoWidth) throw new Error("This phone can't decode this video format, so it can't be framed.");
 
-        const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : maxSeconds;
+    const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : maxSeconds;
     const safeOffset = Math.min(Math.max(0, startOffset), Math.max(0, duration - 0.5));
     if (safeOffset > 0) {
       video.currentTime = safeOffset;
-      await new Promise((res) => { const t = setTimeout(res, 2000); video.onseeked = () => { clearTimeout(t); res(); }; });
+      await new Promise((res) => {
+        const t = setTimeout(res, 2000);
+        video.onseeked = () => { clearTimeout(t); res(); };
+      });
     }
     const remaining = Math.max(0.5, duration - safeOffset);
     const limit = Math.min(remaining, maxSeconds);
     const trimmed = remaining > maxSeconds + 0.25;
- 
-    // Long clips get a lighter bitrate so a 2-minute video stays a manageable size to send
-    const videoBps = limit > 60 ? 2500000 : 4000000;
+    const videoBps = 2500000;
 
     try {
       await Promise.all([document.fonts.load("40px Bangers"), document.fonts.load("bold 22px 'Space Mono'")]);
-    } catch (e) { /* fonts unavailable: fallbacks are set in the font stacks */ }
+    } catch (e) { /* fonts unavailable */ }
     const thumbImg = scene.thumb ? await loadImage(scene.thumb) : null;
     const dom = thumbImg ? dominantColor(thumbImg) : [255, 217, 59];
     const dateText = new Date(scene.ts || Date.now()).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+    const epFinal = (episodeTag || scene.episodeTag || "").trim();
 
-    const L = layout(video.videoWidth / video.videoHeight, !!mood);
+    const L = layout(video.videoWidth / video.videoHeight, !!(mood || epFinal));
     const staticCanvas = document.createElement("canvas");
     staticCanvas.width = W;
     staticCanvas.height = H;
-    drawStatic(staticCanvas.getContext("2d"), L, { dom, img: thumbImg, title, dateText, mood });
+    drawStatic(staticCanvas.getContext("2d"), L, { dom, img: thumbImg, title, dateText, mood, episodeTag: epFinal });
 
     const canvas = document.createElement("canvas");
     canvas.width = W;
     canvas.height = H;
     const g = canvas.getContext("2d");
-        const wc = await renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted).catch(() => null);
+
+    const wc = await renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted).catch(() => null);
     if (wc && wc.blob && wc.blob.size > 1000) {
       onProgress(100, limit, limit);
       return { blob: wc.blob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(limit), trimmed, hasAudio: wc.hasAudio };
     }
 
+    if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
 
-    // Sound: route the clip's audio into the recording only (never out of the speakers),
-    // and fall back to the element's own captureStream audio.
+    // Sound: route the clip's audio through Web Audio into a stream track, so we don't blast the speaker while rendering.
     let audioTracks = [];
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -390,7 +432,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       }
     }
 
-    drawFrame(g, staticCanvas, L, video); // first frame is ready before recording starts
+    drawFrame(g, staticCanvas, L, video);
     const canvasStream = canvas.captureStream(30);
     liveTracks.push(...canvasStream.getVideoTracks(), ...audioTracks);
     const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
@@ -409,8 +451,6 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     });
     recorder.start(1000);
 
-    // Keep the screen on for the whole render (a 2-minute clip takes 2 minutes), and if the
-    // person switches apps, pause the video and the recorder, then carry on where they left off.
     const takeWakeLock = async () => {
       try {
         if (navigator.wakeLock && navigator.wakeLock.request) wakeLock = await navigator.wakeLock.request("screen");
@@ -443,7 +483,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     try {
       await video.play();
     } catch (e) {
-      video.muted = true; // autoplay policy: play silently rather than not at all
+      video.muted = true;
       await video.play();
     }
 
@@ -454,7 +494,6 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
           throwIfAborted();
           drawFrame(g, staticCanvas, L, video);
           const t = Math.max(0, video.currentTime - safeOffset);
- 
           const now = performance.now();
           if (t > lastT + 0.01) {
             lastT = t;
