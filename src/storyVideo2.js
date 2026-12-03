@@ -1,5 +1,5 @@
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
-.
+
 //
 //   canvas 720x1280  <-  soft scene-colour backdrop + comic card + the live <video> frame
 //   canvas.captureStream(30) + the clip's audio  ->  MediaRecorder  ->  .mp4 (or .webm fallback)
