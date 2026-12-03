@@ -236,7 +236,7 @@ function drawFrame(g, staticCanvas, L, video) {
 // opts: { title, mood: {icon,label}|null, onProgress(pct, seconds, totalSeconds), maxSeconds = 600, signal }
 // Resolves { blob, mimeType, ext, seconds, trimmed, hasAudio }. Rejects with a readable Error.
 export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
-  const { title = "Cartoon-Verse", mood = null, onProgress = () => {}, maxSeconds = 600, signal } = opts;
+  const { title = "Cartoon-Verse", mood = null, onProgress = () => {},startOffset = 0, maxSeconds = 600, signal } = opts;
   if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
   const throwIfAborted = () => {
     if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError");
@@ -265,9 +265,16 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     throwIfAborted();
     if (!video.videoWidth) throw new Error("This phone can't decode this video format, so it can't be framed.");
 
-    const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : maxSeconds;
-    const limit = Math.min(duration, maxSeconds);
-    const trimmed = duration > maxSeconds + 0.25;
+        const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : maxSeconds;
+    const safeOffset = Math.min(Math.max(0, startOffset), Math.max(0, duration - 0.5));
+    if (safeOffset > 0) {
+      video.currentTime = safeOffset;
+      await new Promise((res) => { const t = setTimeout(res, 2000); video.onseeked = () => { clearTimeout(t); res(); }; });
+    }
+    const remaining = Math.max(0.5, duration - safeOffset);
+    const limit = Math.min(remaining, maxSeconds);
+    const trimmed = remaining > maxSeconds + 0.25;
+ 
     // Long clips get a lighter bitrate so a 2-minute video stays a manageable size to send
     const videoBps = limit > 60 ? 2500000 : 4000000;
 
@@ -331,7 +338,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       recorder.onstop = resolve;
       recorder.onerror = (e) => reject((e && e.error) || new Error("Recording failed."));
     });
-    recorder.start(500);
+    recorder.start(1000);
 
     // Keep the screen on for the whole render (a 2-minute clip takes 2 minutes), and if the
     // person switches apps, pause the video and the recorder, then carry on where they left off.
@@ -377,7 +384,8 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
         try {
           throwIfAborted();
           drawFrame(g, staticCanvas, L, video);
-          const t = video.currentTime;
+          const t = Math.max(0, video.currentTime - safeOffset);
+ 
           const now = performance.now();
           if (t > lastT + 0.01) {
             lastT = t;
