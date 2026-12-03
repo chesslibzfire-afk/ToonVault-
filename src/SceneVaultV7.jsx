@@ -1035,8 +1035,8 @@ function ShareModal({ scene, show, onClose }) {
                     const startOffset = clipMode === "ig15_part2" ? 15 : 0;
       const maxSeconds = clipMode === "full" ? 600 : 15;
       const res = await renderFramedStoryVideo(scene, blob, { title, mood, startOffset, maxSeconds, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
- });
-;
+      
+
         if (!aliveRef.current || ac.signal.aborted) return;
         const file = new File([res.blob], `cartoon-verse-${slug}-story${res.ext}`, { type: res.mimeType });
         const url = URL.createObjectURL(res.blob);
