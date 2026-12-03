@@ -233,14 +233,16 @@ function drawFrame(g, staticCanvas, L, video) {
 }
 
 /* ------------------------------ main ------------------------------ */
-async function renderWithWebCodecs(video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted) {
+async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted) {
+
   if (typeof VideoEncoder === "undefined") return null;
   const cfg = { codec: "avc1.42001f", width: W, height: H, bitrate: 2500000, framerate: 30 };
   const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
   if (!sup.supported) return null;
 
   const target = new ArrayBufferTarget();
-  const muxer = new Muxer({ target, video: { codec: "avc", width: W, height: H }, fastStart: "in-memory" });
+    const muxer = new Muxer({ target, video: { codec: "avc", width: W, height: H }, audio: { codec: "aac", numberOfChannels: 2, sampleRate: 44100 }, fastStart: "in-memory" });
+
   const g = canvas.getContext("2d");
   const encoder = new VideoEncoder({
     output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
@@ -260,11 +262,38 @@ async function renderWithWebCodecs(video, canvas, staticCanvas, L, limit, safeOf
     encoder.encode(frame, { keyFrame: i % 30 === 0 });
     frame.close();
     if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, limit);
-  }
+  }  let hasAudio = false;
+  try {
+    if (typeof AudioEncoder !== "undefined") {
+      const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
+      const audioBuf = await ac.decodeAudioData(await videoBlob.arrayBuffer());
+      await ac.close();
+      const ch = Math.min(2, audioBuf.numberOfChannels);
+      const aEnc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: () => {} });
+      aEnc.configure({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 44100, bitrate: 128000 });
+      const startSample = Math.floor(safeOffset * 44100);
+      const totalSamples = Math.min(audioBuf.length - startSample, Math.floor(limit * 44100));
+      const step = 1024;
+      for (let off = 0; off < totalSamples; off += step) {
+        const len = Math.min(step, totalSamples - off);
+        const planar = new Float32Array(len * 2);
+        planar.set(audioBuf.getChannelData(0).subarray(startSample + off, startSample + off + len), 0);
+        planar.set(audioBuf.getChannelData(ch > 1 ? 1 : 0).subarray(startSample + off, startSample + off + len), len);
+        const ad = new AudioData({ format: "f32-planar", sampleRate: 44100, numberOfFrames: len, numberOfChannels: 2, timestamp: Math.round((off / 44100) * 1_000_000), data: planar });
+        aEnc.encode(ad);
+        ad.close();
+      }
+      await aEnc.flush();
+      aEnc.close();
+      hasAudio = true;
+    }
+  } catch (e) { hasAudio = false; }
+
   await encoder.flush();
   encoder.close();
   muxer.finalize();
-  return new Blob([target.buffer], { type: "video/mp4" });
+    return { blob: new Blob([target.buffer], { type: "video/mp4" }), hasAudio };
+
 }
 
 // opts: { title, mood: {icon,label}|null, onProgress(pct, seconds, totalSeconds), maxSeconds = 600, signal }
@@ -329,11 +358,12 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     canvas.width = W;
     canvas.height = H;
     const g = canvas.getContext("2d");
-    const wcBlob = await renderWithWebCodecs(video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted).catch(() => null);
-    if (wcBlob && wcBlob.size > 1000) {
+        const wc = await renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted).catch(() => null);
+    if (wc && wc.blob && wc.blob.size > 1000) {
       onProgress(100, limit, limit);
-      return { blob: wcBlob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(limit), trimmed, hasAudio: false };
+      return { blob: wc.blob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(limit), trimmed, hasAudio: wc.hasAudio };
     }
+
 
     // Sound: route the clip's audio into the recording only (never out of the speakers),
     // and fall back to the element's own captureStream audio.
