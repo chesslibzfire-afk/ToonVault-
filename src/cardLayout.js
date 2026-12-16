@@ -126,7 +126,8 @@ export function layoutCard(g, aspect, d) {
   }
   const leftPad = mood ? 70 : 18;
   const textMaxW = mediaW - leftPad - (epW ? epW + 22 : 18);
-  const barText = note || (mood ? mood.label : "");
+  const barText = note || (mood ? mood.label : "") || (d.placeholder ? "Your comment shows here" : "");
+  const placeholder = !note && !mood && !!d.placeholder;
   let lines = [];
   g.font = `22px ${MONO}`;
   if (barText) lines = wrapComment(g, barText, textMaxW, 3);
@@ -144,7 +145,7 @@ export function layoutCard(g, aspect, d) {
   const dividerY = (hasBar ? barY + barH : titleY + titleH) + 14;
   return {
     cardX, cardY, cardW, cardH, mediaX, mediaY, mediaW, mediaH,
-    titleY, titleH, barY, barH, hasBar, lines, lineH, leftPad, epText, epW, note, mood,
+    titleY, titleH, barY, barH, hasBar, lines, lineH, leftPad, epText, epW, note, mood, placeholder,
     dividerY, footerH, duration: d.isVideo ? d.duration : 0,
   };
 }
@@ -240,7 +241,7 @@ export function drawCardStatic(g, L, d) {
   // comment bar
   if (L.hasBar) {
     const hasText = L.lines.length > 0;
-    const fill = hasText ? (L.mood && L.mood.color) || COMMENT_RED : INK;
+    const fill = L.placeholder ? "#3b3b44" : hasText ? (L.mood && L.mood.color) || COMMENT_RED : INK;
     g.fillStyle = fill;
     g.fillRect(L.mediaX, L.barY, L.mediaW, L.barH);
     g.strokeStyle = INK;
@@ -265,7 +266,7 @@ export function drawCardStatic(g, L, d) {
     if (hasText) {
       g.textAlign = "left";
       g.font = `22px ${MONO}`;
-      g.fillStyle = luminance(fill) > 0.62 ? INK : "#ffffff";
+      g.fillStyle = L.placeholder ? "#b9b9c4" : luminance(fill) > 0.62 ? INK : "#ffffff";
       const total = L.lines.length * L.lineH;
       let ty = midY - total / 2 + L.lineH / 2;
       for (const line of L.lines) {
