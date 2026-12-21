@@ -1,114 +1,141 @@
-# Cartoon-Verse Daily — real build
+# ToonVault
 
-This is the real, standalone version of the app we prototyped in Claude —
-same design, same 20+ Playground tools, same Mood Hub, ported to an actual
-website project. Unlike the Claude artifact, this one can make real network
-requests, so live TMDb data genuinely works here.
+ToonVault is a personal vault for cartoon and movie scenes. Save clips and
+screenshots, tag moods, add season and episode numbers, track show progress,
+and share recap cards. It runs as a website and as an Android app.
 
-## What's done vs. what's next
+## What it does
 
-**Done and tested:**
-- Real Vite + React project — builds clean (`npm run build` succeeds)
-- The full app, ported over from the Claude prototype, confirmed working
-  against real browser `localStorage` (not a mock)
-- A TMDb service module (`src/tmdb.js`), ready to use
-- A Supabase auth module (`src/supabase.js`), ready to use — but with
-  no login screen wired into the UI yet, and it needs real credentials
-  from you first
+- **Vault**: save video clips and screenshots of scenes. Add shows by TMDb
+  search or by typing a custom name. Sort them into show folders. Tag each
+  scene with a mood (built in or your own), season and episode, and notes.
+  Filter by mood or genre, view a timeline, and open the Wrapped recap to
+  share a card or story video.
+- **Tracker**: follow show progress, tick off episodes, and jump back to the
+  show you are watching now.
+- **Profile**: see stats, pick a theme, set your TMDb API key, manage stored
+  clips, make a backup or restore from one, and sign in (optional).
 
-**Not done yet (the next phase):**
-- An actual login screen using `src/supabase.js`
-- Swapping the Feed/Mood Hub's hand-written content for live TMDb calls
-- Deploying it somewhere with a real URL (GitHub Pages, etc.)
-- Wrapping it as an Android APK with Capacitor
+## Tech stack
 
-## Running it yourself
+- React 18 and Vite 5
+- Capacitor 8 (wraps the app for Android)
+- IndexedDB for saved data, with a localStorage fallback. Old localStorage
+  data is moved across once, automatically.
+- Optional Supabase account (email sign in)
+- TMDb API for show search and posters
+- `lucide-react` icons and `mp4-muxer` for story video export
 
-You'll need [Node.js](https://nodejs.org) installed on a computer (this
-won't run from your phone alone).
+## How app versions work
+
+`index.html` loads `src/launch.jsx`. That file finds the newest
+`src/AppV<number>.jsx` file (currently `src/AppV7.jsx`) and starts it.
+To ship a new version, add `src/AppV8.jsx` (or the next number). Nothing
+else needs to change. If the app crashes, `launch.jsx` shows the error on
+screen instead of a blank page.
+
+## Project layout
+
+```
+index.html                  page shell, loads src/launch.jsx
+src/launch.jsx              starts the newest AppV*.jsx, shows errors on screen
+src/AppV7.jsx               main app: Vault, Tracker and Profile tabs
+src/SceneVaultV7.jsx        scene vault: folders, scenes, moods, viewer, Wrapped
+src/Tracker.jsx             show progress and episode checklist
+src/storage.js              IndexedDB store (with localStorage fallback)
+src/videoStore.js           keeps clip video files on the device
+src/zipStore.js             backup and restore in ZIP format
+src/shareTools2.js          share files and images
+src/supabase.js             optional account service (configured at runtime)
+src/tmdb.js                 TMDb API wrapper
+src/themes.jsx, brand.js    themes and shared branding
+src/app-icon.png            source image for the Android app icon
+src/autoCrop.js, cardLayout.js, videoLength.js, tvData.js, vaultData.js,
+  backNav.js, shareTools2.js, storyVideo2.js   supporting modules
+.env.example                optional environment values for local runs
+capacitor.config.json       Capacitor settings (app ID is set by the build)
+.github/workflows/          deploy.yml (website) and build-android-fixed.yml (APK)
+signing/                    debug signing key and its fingerprint (used by the APK build)
+```
+
+## Run it locally
+
+You need [Node.js](https://nodejs.org) 20 or newer.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Then open the local address it prints (usually `http://localhost:5173`).
-Everything should work exactly like the Claude preview did, except now the
-**Live Data (Experimental)** tool in Playground should actually succeed
-when you test it with your TMDb key — that's the whole point of this move.
+Open the local address it prints (usually `http://localhost:5173`).
 
-## Setting up your account (optional, for later)
+Other scripts:
 
-The app runs fine with zero setup — it just uses local browser storage,
-same as the prototype. If/when you want a real synced account:
+```bash
+npm run build     # build the website into dist/
+npm run preview   # serve the built website locally
+```
 
-1. Create a free project at [supabase.com](https://supabase.com)
-2. Copy `.env.example` to `.env`
-3. Paste in your project's URL and anon/public key (Settings → API)
-4. Restart `npm run dev`
+Data is saved in the browser on your device (IndexedDB). No account or
+server is needed to use the app.
 
-The app doesn't use any of this yet — that login screen is the next thing
-to build, once you've got a project set up.
+## Keys and optional setup
 
-## Building the Android APK
+- **TMDb key**: paste your own API key in the app, in the Add Show sheet or
+  under Profile. The Android build also reads an optional `VITE_TMDB_KEY`
+  secret from GitHub Actions.
+- **Supabase (optional)**: create a free project at
+  [supabase.com](https://supabase.com), then paste the project URL and the
+  anon public key in the app's account screen. You can also copy
+  `.env.example` to `.env` and fill in `VITE_SUPABASE_URL` and
+  `VITE_SUPABASE_ANON_KEY` for local runs. Never commit the `.env` file.
 
-This repo now includes everything needed for a real, installable Android
-app — a Capacitor-wrapped native project (`android/`) plus a GitHub Actions
-workflow (`.github/workflows/build-android.yml`) that builds the actual
-`.apk` file in the cloud, since building Android apps needs the full
-Android SDK, which realistically only exists on GitHub's servers or a
-proper dev machine — not a phone.
+## Website (GitHub Pages)
 
-**How it works:** every push to `main` automatically:
-1. Builds the web app
-2. Builds a real Android `.apk` (a debug build — not signed for the Play
-   Store, just installable directly on your own device)
-3. Publishes it to a **"latest" Release** on the repo, replacing the
-   previous one each time
+Every push to `main` runs `.github/workflows/deploy.yml`. It builds the app
+and publishes `dist/` to GitHub Pages. To turn it on, go to
+**Settings -> Pages** and set **Source** to **GitHub Actions**. The site is
+published at `https://<username>.github.io/<repo>/`.
 
-**Getting the app onto your phone:**
-1. Push this project to GitHub (same as the website steps above)
-2. Wait for the **Actions** tab to show a green checkmark (~5-10 minutes
-   the first time, since it's setting up the Android SDK from scratch)
-3. Go to the repo's **Releases** page (right sidebar, or `github.com/YOUR_USERNAME/YOUR_REPO/releases`)
-4. Download `cartoon-verse-daily.apk` from the "latest" release, directly
-   in your phone's browser
-5. Open the downloaded file to install — Android will ask permission to
-   "install from unknown sources" the first time, since this isn't from
-   the Play Store. That's expected, not a red flag, for this kind of
-   personal install.
+## Android APK
 
+Every push to `main` (or a manual run) runs
+`.github/workflows/build-android-fixed.yml`. It does these steps:
 
+1. Builds the web app.
+2. Sets the app ID to `com.chesango.toonvault` and the app name to `ToonVault`.
+3. Adds ToonVault to the Android Share menu for photos and videos.
+4. Generates the Android project fresh with `npx cap add android`. The
+   `android/` folder is not committed (it is in `.gitignore`).
+5. Makes the launcher icons from `src/app-icon.png`.
+6. Signs the APK with the debug key saved in `signing/debug.keystore`.
+7. Builds a debug APK and names it `toonvault.apk`.
+8. Publishes it to a Release with the tag `toonvault`, titled
+   `ToonVault build <run number>`. Each new build replaces the previous APK.
 
-One honest note first: **GitHub Pages on the free plan requires a public repo.**
-Private repos need a paid GitHub Pro plan to use Pages, and even then the
-*deployed site* is still publicly viewable by anyone with the link — repo
-privacy only hides the source code, not the live app. For this first test
-(proving TMDb works outside the Claude sandbox), a public repo is fine —
-it'll sit at an obscure link nobody stumbles onto. For a genuinely private
-long-term app, the Capacitor/APK path is the better fit instead.
+**Install it on your phone:**
 
-This repo already includes a GitHub Actions workflow
-(`.github/workflows/deploy.yml`) that auto-builds and deploys on every push
-— you shouldn't need to touch it.
+1. Open the **Actions** tab and wait for the build to show a green tick.
+2. Open **Releases** and pick the newest `ToonVault build` (tag `toonvault`).
+3. Download `toonvault.apk` on your phone.
+4. Open the file to install. Android asks for permission to install from
+   unknown sources the first time. This is normal for an app that is not
+   from the Play Store.
 
-**Steps:**
-1. Create a new **public** repo on GitHub (any name, e.g. `cartoon-verse-daily`)
-2. Push this project to it:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-   git push -u origin main
-   ```
-3. On GitHub: **Settings → Pages → Build and deployment → Source** → set to
-   **GitHub Actions**
-4. Push (or re-push) — the Actions tab will show the workflow running
-5. Once it finishes (~1 minute), your live URL is:
-   `https://YOUR_USERNAME.github.io/YOUR_REPO/`
+This is a debug build, not a Play Store release. Because the app ID and
+signing key stay the same, new builds install over the old app. Keep
+`signing/debug.keystore` safe: if it changes, Android will refuse to update
+and you must uninstall the old app once. Do not use this key for a public
+release.
 
-From there: open the site, go to Playground → Live Data (Experimental),
-paste your TMDb key, and test the connection for real.
+## Data and backups
 
+Scenes, shows, moods, and settings stay on your device. Use **Backup &
+Restore** in Profile to export a ZIP file and to import it on another
+device or after a reinstall. To save space, you can remove the app's copy of
+clip videos; your original files stay in your gallery, and Restore Clips
+matches them back by file name.
+
+## Credits
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
