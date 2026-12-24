@@ -19,7 +19,7 @@ jobs:
       - name: Decode and check patch
         run: |
           set -e
-          cat .github/fixpart00.b64 .github/fixpart01.b64 .github/fixpart02.b64 .github/fixpart03.b64 | sed 's/^x//' | tr -d '\n' | base64 -d | gunzip > /tmp/fix.patch
+          for f in .github/fixpart00.b64 .github/fixpart01.b64 .github/fixpart02.b64 .github/fixpart03.b64; do sed 's/^x//' "$f"; done | tr -d '\n' | base64 -d | gunzip > /tmp/fix.patch
           echo "2e3fda8aa7b39a405be93a38269930e15840430c0bd428a7ad8e7fa2c7fe4057  /tmp/fix.patch" | sha256sum -c -
 
       - name: Apply, update lockfile, commit, push
