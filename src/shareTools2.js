@@ -242,6 +242,7 @@ export async function drawStoryCard(scene, info, scale = 1) {
   const d = {
     title: info.title || "ToonVault",
     comment: info.comment || "",
+    emojiOnly: !!info.emojiOnly,
     mood: info.mood || null,
     episodeTag: String(info.episodeTag || info.episode || scene.episode || "").trim(),
     isVideo: !!info.isVideo,
