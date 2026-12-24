@@ -155,12 +155,14 @@ export function layoutCard(g, aspect, d) {
   const stamp = 54;
   const leftPad = mood ? 10 + stamp + 14 : 18;
   const textMaxW = mediaW - leftPad - (epW ? epW + 10 + 14 : 18);
+  const emojiOnly = !!d.emojiOnly && !!note;
   const barText = note || (mood ? mood.label : "") || (d.placeholder ? "Your comment shows here" : "");
   const placeholder = !note && !mood && !!d.placeholder;
-  g.font = `bold 26px ${MONO}`;
-  const lines = barText ? wrapText(g, barText, textMaxW, 4) : [];
-  const lineH = 33;
-  const hasBar = !!(barText || ep);
+  const barFont = emojiOnly ? `44px sans-serif` : `bold 26px ${MONO}`;
+  g.font = barFont;
+  const lines = barText ? wrapText(g, barText, textMaxW, emojiOnly ? 2 : 4) : [];
+  const lineH = emojiOnly ? 52 : 33;
+  const hasBar = !!(barText || ep || mood);
   const barH = hasBar ? Math.max(78, lines.length * lineH + 30) : 0;
 
   const footerH = 80;
@@ -176,7 +178,7 @@ export function layoutCard(g, aspect, d) {
   return {
     cardX, cardY, cardW, cardH, mediaX, mediaY, mediaW, mediaH,
     titleY, titleH, titleLines, titlePx, titleLineH,
-    barY, barH, hasBar, lines, lineH, leftPad, stamp, epText, epW, note, mood, placeholder,
+    barY, barH, hasBar, lines, lineH, leftPad, stamp, epText, epW, note, mood, placeholder, emojiOnly,
     footerY, footerH, duration: d.isVideo ? d.duration : 0,
   };
 }
@@ -294,7 +296,7 @@ export function drawCardStatic(g, L, d) {
     }
     if (hasText) {
       g.textAlign = "left";
-      g.font = `bold 26px ${MONO}`;
+      g.font = L.emojiOnly ? `44px sans-serif` : `bold 26px ${MONO}`;
       g.fillStyle = L.placeholder ? "#b9b9c4" : luminance(fill) > 0.6 ? "#111111" : "#ffffff";
       const total = L.lines.length * L.lineH;
       let y = midY - total / 2 + L.lineH / 2;
