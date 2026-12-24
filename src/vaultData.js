@@ -21,9 +21,33 @@ export const SCENE_MOODS = [...BASE_MOODS];
 const CUSTOM_MOODS_KEY = "sv:moods:custom";
 
 export function applyCustomMoods(list) {
-  const clean = (Array.isArray(list) ? list : []).filter((m) => m && m.id && m.icon && m.label);
+  const clean = (Array.isArray(list) ? list : []).filter((m) => m && m.id && m.icon);
   SCENE_MOODS.length = 0;
-  SCENE_MOODS.push(...BASE_MOODS, ...clean.map((m) => ({ ...m, custom: true })));
+  SCENE_MOODS.push(...BASE_MOODS, ...clean.map((m) => ({ ...m, label: m.label || "", custom: true })));
+}
+
+// One-off moods live on the scene itself (moodIcon, moodLabel, moodColor), so the user can tag a
+// scene with an emoji without saving a new mood to the reusable list.
+export function isOneOffMood(id) {
+  return typeof id === "string" && id.startsWith("oneoff:");
+}
+
+// The mood for a scene: a built-in or saved mood when it matches, else the one-off data on the scene.
+export function moodOnScene(scene) {
+  if (!scene || !scene.mood) return null;
+  const known = SCENE_MOODS.find((m) => m.id === scene.mood);
+  if (known) return known;
+  if (scene.moodIcon) {
+    return {
+      id: scene.mood,
+      icon: scene.moodIcon,
+      label: scene.moodLabel || "",
+      color: scene.moodColor || "#FFD400",
+      custom: true,
+      oneOff: true,
+    };
+  }
+  return null;
 }
 
 export async function loadCustomMoods() {
