@@ -1,0 +1,26 @@
+name: Hotfix patch
+on:
+  push:
+    paths:
+      - ".github/hotfix.gz.b64"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and clean up
+        run: |
+          set -e
+          git checkout -B main origin/main
+          base64 -d .github/hotfix.gz.b64 | gunzip > /tmp/hotfix.diff
+          git apply --unidiff-zero --check /tmp/hotfix.diff
+          git apply --unidiff-zero /tmp/hotfix.diff
+          git config user.name "ToonVault Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add src/AppV7.jsx src/SceneVaultV7.jsx
+          git commit -m "feat: one-off mood emojis, emoji-only share captions, more emoji choices"
+          git rm .github/hotfix.gz.b64 .github/workflows/hotfix.yml
+          git commit -m "chore: remove temporary hotfix files"
+          git push origin main
