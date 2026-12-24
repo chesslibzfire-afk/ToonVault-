@@ -212,7 +212,7 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
 
 // opts: { title, mood: {icon,label,color}|null, episodeTag, onProgress(pct, seconds, totalSeconds), startOffset = 0, maxSeconds = 600, signal }
 export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
-  const { title = "ToonVault", comment = "", mood = null, episodeTag = "", theme = "scene", crop: cropMode = "auto", onProgress = () => {}, startOffset = 0, maxSeconds = 600, signal } = opts;
+  const { title = "ToonVault", comment = "", emojiOnly = false, mood = null, episodeTag = "", theme = "scene", crop: cropMode = "auto", onProgress = () => {}, startOffset = 0, maxSeconds = 600, signal } = opts;
   const throwIfAborted = () => {
     if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError");
   };
@@ -272,7 +272,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       } catch (e) { /* keep the full picture */ }
       throwIfAborted();
     }
-    const d = { title, comment, mood, episodeTag: epFinal, logo: brandLogo, theme, dom, img: thumbImg, isVideo: true, duration: Math.round(limit) };
+    const d = { title, comment, emojiOnly, mood, episodeTag: epFinal, logo: brandLogo, theme, dom, img: thumbImg, isVideo: true, duration: Math.round(limit) };
     const build = (size) => {
       const k = size.w / 720;
       const staticCanvas = document.createElement("canvas");
