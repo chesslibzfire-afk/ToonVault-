@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { storage } from "./storage";
 import { searchTV, posterUrl } from "./tmdb";
-import { SCENE_MOODS as MOODS, loadCustomMoods, saveCustomMoods } from "./vaultData";
+import { SCENE_MOODS as MOODS, loadCustomMoods, saveCustomMoods, moodOnScene } from "./vaultData";
 import { saveClipBlob, getClipBlob, deleteClipBlob } from "./videoStore";
 import { shareFile, drawStoryCard } from "./shareTools2";
 import { renderFramedStoryVideo } from "./storyVideo2";
@@ -884,7 +884,7 @@ function Burst({ burst, onDone }) {
 function Lightbox({ scene, show, onClose }) {
   useBackLayer(true, onClose);
   const isVideo = scene.mediaType === "video" || scene.kind === "video";
-  const mood = MOODS.find((m) => m.id === scene.mood);
+  const mood = moodOnScene(scene);
   const [src, setSrc] = useState(null);
   const [state, setState] = useState(isVideo ? "loading" : "ready"); // loading | ready | missing | broken
   const [reload, setReload] = useState(0);
@@ -965,7 +965,7 @@ function Lightbox({ scene, show, onClose }) {
           </div>
           <div style={{ fontFamily: F.mono, fontSize: 11, opacity: 0.75 }}>
             {fmtDate(scene.ts)}
-            {mood ? ` · ${mood.icon} ${mood.label}` : ""}
+            {mood ? ` · ${mood.icon}${mood.label ? ` ${mood.label}` : ""}` : ""}
           </div>
         </div>
         <button
@@ -1037,7 +1037,7 @@ const SHARE_THEMES = [
 ];
 
 function SceneTile({ scene, onOpen, dim }) {
-  const mood = MOODS.find((m) => m.id === scene.mood);
+  const mood = moodOnScene(scene);
   const small = { position: "absolute", fontFamily: F.mono, fontWeight: 700, lineHeight: 1.2, border: "2px solid #FAF9F5", background: "#14140f", color: "#FAF9F5" };
   return (
     <button
@@ -1063,20 +1063,28 @@ function MoodBoard({ scenes, active, onPick, onAddMood }) {
   const counts = {};
   scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const list = MOODS.filter((m) => counts[m.id] || active === m.id);
+  const seen = new Set(list.map((m) => m.id));
+  scenes.forEach((s) => {
+    if (s.mood && !seen.has(s.mood)) {
+      const m = moodOnScene(s);
+      if (m) { list.push(m); seen.add(m.id); }
+    }
+  });
   return (
     <div style={{ marginBottom: 16 }}>
       {total > 0 && (
         <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", marginBottom: 12, background: `color-mix(in srgb, ${C.ink} 10%, transparent)` }}>
-          {MOODS.filter((m) => counts[m.id]).map((m) => (
+          {list.filter((m) => counts[m.id]).map((m) => (
             <div key={m.id} style={{ flex: counts[m.id], background: m.color }} />
           ))}
         </div>
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {MOODS.map((m) => {
+        {list.map((m) => {
           const n = counts[m.id] || 0;
           return (
-            <Bubble key={m.id} icon={m.icon} label={`${m.label}${n ? ` (${n})` : ""}`} toggle active={active === m.id} ring={m.color} badge={n || null} dim={n === 0 && active !== m.id} size={44} onClick={() => onPick(m.id)} />
+            <Bubble key={m.id} icon={m.icon} label={`${m.label || m.icon}${n ? ` (${n})` : ""}`} toggle active={active === m.id} ring={m.color} badge={n || null} dim={n === 0 && active !== m.id} size={44} onClick={() => onPick(m.id)} />
           );
         })}
         <Bubble icon="＋" label="Add your own mood" dashed size={44} onClick={onAddMood} />
@@ -1124,23 +1132,35 @@ function Timeline({ scenes, showById, matchMood, onOpen }) {
 /* ============================ Mood editor + season/episode picker ============================ */
 
 // Emojis kept to ones older Android phones can draw.
-const MOOD_EMOJI_CHOICES = ["😂","🤣","😭","😢","😍","🥰","🤩","😎","🥳","😤","😡","🤬","🤯","😱","😨","😬","🙄","😏","🤔","🥺","😌","😴","🤢","🤮","🥶","🥵","😈","💀","☠️","🤡","👀","💔","💖","🙏","💪","👏","🎉","✨","🌈","🌧️","⛈️","🔥","🧠","😳","🤭","😅","😇","🤗","🤨","😒","😞","😔","🥱","😵","🤠","🦸","👑","🍿"];
+const MOOD_EMOJI_CHOICES = [
+  "😀","😃","😄","😁","😆","😅","😂","🤣","🙂","🙃","😉","😊","😇","🥰","😍","🤩","😘","😋","😛","😜","🤪","🤑","🤗","🤭","🤫","🤔","🤨","😐","😑","😶","😏","😒","🙄","😬","😌","😔","😪","😴","🤢","🤮","🥵","🥶","😵","🤯","🤠","🥳","😎","🤓","😕","🙁","☹️","😮","😯","😲","😳","🥺","😨","😰","😥","😢","😭","😱","😖","😣","😞","😩","😫","🥱","😤","😡","😠","🤬","😈","👿","💀","☠️","🤡","👻","👽","🤖","🎃","😺","😹","😻","😿","😾","🙈","🙉","🙊","💋","💘","💝","💖","💗","💓","💕","💔","❤️","🧡","💛","💚","💙","💜","🖤","💯","💢","💥","💫","💦","💬","💤","👀","🧠","💪","👏","🙌","🙏","👍","👎","👊","👑","🎉","🎊","🎈","🎁","🏆","🥇","⭐","🌟","✨","🔥","⚡","🌈","☀️","🌙","🌧️","⛈️","🌪️","❄️","🍿","🎬","📺","🎮","🎯","🎵","🎶","🎤","🎧","📸","💎","🕹️","🚀","🦸","🐉","🦖","🍕","🍔","🍩","☕",
+];
 const MOOD_COLOR_CHOICES = ["#FF5A36", "#FFD93B", "#FF7EB6", "#00D2FF", "#7B8CDE", "#FF3B30", "#B86BFF", "#2EE59D", "#FF9F1C", "#8AC926", "#1982C4", "#F15BB5"];
 
-function MoodEditor({ onAdd, onRemove, onClose }) {
+function MoodEditor({ onAdd, onRemove, onClose, applyTo = null, onAddOnce = null }) {
   const [icon, setIcon] = useState("");
   const [label, setLabel] = useState("");
   const [color, setColor] = useState(MOOD_COLOR_CHOICES[0]);
+  const [keep, setKeep] = useState(false); // off = one-off mood for this scene only
   const custom = MOODS.filter((m) => m.custom);
-  const canSave = icon.trim() && label.trim();
+  const canSave = !!icon.trim();
+  const oneOff = !!applyTo && !keep && !!onAddOnce;
   const save = () => {
     if (!canSave) return;
-    onAdd({ id: "m" + Date.now().toString(36), icon: icon.trim(), label: label.trim().slice(0, 22), color });
+    const m = { id: "m" + Date.now().toString(36), icon: icon.trim(), label: label.trim().slice(0, 22), color };
+    if (oneOff) {
+      onAddOnce(m);
+      setIcon("");
+      setLabel("");
+      onClose();
+      return;
+    }
+    onAdd(m);
     setIcon("");
     setLabel("");
   };
   return (
-    <Sheet title="NEW MOOD" onClose={onClose} z={947}>
+    <Sheet title={applyTo ? "MOOD FOR THIS SCENE" : "NEW MOOD"} onClose={onClose} z={947}>
       <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 10 }}>
         <input
           value={icon}
@@ -1154,7 +1174,7 @@ function MoodEditor({ onAdd, onRemove, onClose }) {
           value={label}
           onChange={(e) => setLabel(e.target.value)}
           maxLength={22}
-          placeholder="Mood name (e.g. Ugly Cry)"
+          placeholder="Name (optional)"
           aria-label="Mood name"
           style={{ flex: 1, minWidth: 0, fontFamily: F.mono, fontSize: 14, border: "3px solid #000000", borderRadius: 0, background: SOFT, color: C.ink, padding: "4px 8px" }}
         />
@@ -1171,8 +1191,14 @@ function MoodEditor({ onAdd, onRemove, onClose }) {
           <button key={c} onClick={() => setColor(c)} aria-label={`Colour ${c}`} aria-pressed={color === c} style={{ width: 32, height: 32, borderRadius: 2, background: c, border: color === c ? `3px solid ${C.ink}` : "3px solid #000000", boxShadow: color === c ? "3px 3px 0 #000000" : "2px 2px 0 #000000", cursor: "pointer", padding: 0 }} />
         ))}
       </div>
+      {applyTo && (
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontFamily: F.mono, fontSize: 12, lineHeight: 1.35, marginBottom: 12, cursor: "pointer" }}>
+          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} style={{ width: 18, height: 18, marginTop: 1, flex: "0 0 auto", accentColor: "#FFD400" }} />
+          <span>Save to my moods to use it again. Leave off to use it on this scene only.</span>
+        </label>
+      )}
       <button className="sv-btn" onClick={save} disabled={!canSave} style={{ ...btn(C.yellow), width: "100%", fontSize: 18, padding: "10px 0", opacity: canSave ? 1 : 0.5 }}>
-        ADD {icon.trim() || "MOOD"} {label.trim()}
+        {oneOff ? "USE ONCE" : "ADD"} {icon.trim() || "MOOD"} {label.trim()}
       </button>
       {custom.length > 0 && (
         <div style={{ marginTop: 18 }}>
@@ -1352,7 +1378,7 @@ function ViewerPage({ scene, show, index, total, onMood, onEpisodeOpen, onShare,
   const [progress, setProgress] = useState(0);
   const [trayOpen, setTrayOpen] = useState(false);
   const isVid = isVideoScene(scene);
-  const mood = MOODS.find((m) => m.id === scene.mood);
+  const mood = moodOnScene(scene);
   const light = "#FAF9F5";
 
   useEffect(() => {
@@ -1486,7 +1512,7 @@ function ViewerPage({ scene, show, index, total, onMood, onEpisodeOpen, onShare,
           </button>
           {mood && (
             <button onClick={(e) => { e.stopPropagation(); setTrayOpen(true); }} style={{ fontFamily: F.mono, fontWeight: 700, fontSize: 11, color: "#111111", background: mood.color || "#FFD400", border: "2px solid #000000", borderRadius: 2, padding: "3px 8px", cursor: "pointer", boxShadow: "2px 2px 0 #000000" }}>
-              {mood.icon} {mood.label}
+              {mood.icon}{mood.label ? ` ${mood.label}` : ""}
             </button>
           )}
           {scene.duration ? <span style={{ fontFamily: F.mono, fontWeight: 700, fontSize: 11, color: "#ffffff", background: "#000000", padding: "4px 8px" }}>▶ {fmtDuration(scene.duration)}</span> : null}
@@ -1519,7 +1545,7 @@ function ViewerPage({ scene, show, index, total, onMood, onEpisodeOpen, onShare,
                 </div>
               ))}
               <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, width: "100%" }}>
-                <button onClick={() => { setTrayOpen(false); onAddMood(); }} aria-label="Add your own mood" style={{ width: 52, height: 52, borderRadius: 2, border: "3px solid #000000", background: "#FAF9F5", color: "#111111", boxShadow: "3px 3px 0 #000000", fontSize: 26, lineHeight: 1, cursor: "pointer", padding: 0 }}>+</button>
+                <button onClick={() => { setTrayOpen(false); onAddMood(scene); }} aria-label="Add your own mood" style={{ width: 52, height: 52, borderRadius: 2, border: "3px solid #000000", background: "#FAF9F5", color: "#111111", boxShadow: "3px 3px 0 #000000", fontSize: 26, lineHeight: 1, cursor: "pointer", padding: 0 }}>+</button>
                 <span style={{ fontFamily: F.mono, fontSize: 9 }}>new mood</span>
               </div>
             </div>
@@ -1654,7 +1680,7 @@ function WrappedModal({ scenes, shows, onClose }) {
     const tm = best(moodCounts);
     const bd = best(dayCounts);
     const topShow = ts && shows.find((s) => s.id === ts[0]) ? { name: shows.find((s) => s.id === ts[0]).name, n: ts[1] } : null;
-    const mm = tm && MOODS.find((m) => m.id === tm[0]);
+    const mm = tm ? (() => { const sc = scenes.find((s) => s.mood === tm[0]); return sc ? moodOnScene(sc) : MOODS.find((m) => m.id === tm[0]); })() : null;
     return {
       total,
       videos,
@@ -1671,7 +1697,7 @@ function WrappedModal({ scenes, shows, onClose }) {
     if (st.total) {
       list.push({ bg: "#00D2FF", kicker: "YOU SAVED", big: String(st.total), sub: `${st.videos} clips · ${st.photos} screenshots` });
       if (st.topShow) list.push({ bg: "#FF7EB6", kicker: "YOUR TOP SHOW", big: st.topShow.name, sub: `${st.topShow.n} scene${st.topShow.n === 1 ? "" : "s"}` });
-      if (st.topMood) list.push({ bg: st.topMood.color, kicker: "YOUR TOP MOOD", big: `${st.topMood.icon} ${st.topMood.label}`, sub: `${st.topMood.n} scene${st.topMood.n === 1 ? "" : "s"}` });
+      if (st.topMood) list.push({ bg: st.topMood.color, kicker: "YOUR TOP MOOD", big: `${st.topMood.icon}${st.topMood.label ? ` ${st.topMood.label}` : ""}`, sub: `${st.topMood.n} scene${st.topMood.n === 1 ? "" : "s"}` });
       if (st.busiest) list.push({ bg: "#2EE59D", kicker: "BUSIEST DAY", big: st.busiest.label, sub: `${st.busiest.n} scene${st.busiest.n === 1 ? "" : "s"} saved` });
       if (st.episodes) list.push({ bg: "#B86BFF", kicker: "TAGGED", big: String(st.episodes), sub: "scenes with a season & episode" });
       list.push({ bg: CV.yellow, kicker: "THAT'S A WRAP", big: "SHARE IT", sub: "", last: true });
@@ -1792,11 +1818,12 @@ const FRAME_SHORT = { scene: "Scene", comic: "Comic", film: "Film", polaroid: "P
 
 function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () => {}, onNote = () => {} }) {
   const isVideo = scene.mediaType === "video" || scene.kind === "video";
-  const mood = MOODS.find((m) => m.id === scene.mood) || null;
+  const mood = moodOnScene(scene) || null;
   const title = show ? show.name : "ToonVault";
   const episodeTag = (scene.episode || "").trim();
   const [theme, setTheme] = useState("scene");
   const [draft, setDraft] = useState(scene.note || "");
+  const [captionMode, setCaptionMode] = useState("text"); // text | emoji
   const [moodPick, setMoodPick] = useState(false);
   const [crop, setCrop] = useState("auto"); // off | auto | z1 | z2
   const draftRef = useRef(scene.note || "");
@@ -1804,7 +1831,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
   const noteTimer = useRef(null);
   const onNoteRef = useRef(onNote);
   onNoteRef.current = onNote;
-  const info = { title, comment: draft, mood, isVideo, duration: scene.duration, episode: episodeTag, episodeTag, theme, crop };
+  const info = { title, comment: draft, emojiOnly: captionMode === "emoji", mood, isVideo, duration: scene.duration, episode: episodeTag, episodeTag, theme, crop };
   const cardScene = { ...scene, episode: episodeTag, episodeTag };
   const [preview, setPreview] = useState(null);
   const [clipReady, setClipReady] = useState(false);
@@ -1864,6 +1891,20 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
     if (noteTimer.current) clearTimeout(noteTimer.current);
     noteTimer.current = setTimeout(flushNote, 600);
   };
+  const splitGraphemes = (s) => {
+    try {
+      if (typeof Intl !== "undefined" && Intl.Segmenter) {
+        return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), (x) => x.segment);
+      }
+    } catch (e) { /* fall through */ }
+    return Array.from(s);
+  };
+  const setEmojiCaption = (v) => changeNote(splitGraphemes(String(v || "").trim()).slice(0, 3).join(""));
+  const addEmoji = (e) => {
+    const parts = splitGraphemes(String(draftRef.current || "").trim());
+    if (parts.length >= 3) return;
+    changeNote([...parts, e].join(""));
+  };
 
   const abortRef = useRef(null);
   const framedUrlRef = useRef(null);
@@ -1883,7 +1924,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
     let alive = true;
     const t = setTimeout(async () => {
       try {
-        const c = await drawStoryCard(cardScene, { ...info, placeholder: true }, 0.4);
+        const c = await drawStoryCard(cardScene, info, 0.4);
         if (alive) setPreview(c.toDataURL("image/jpeg", 0.85));
       } catch (e) {
         if (alive) setMsg("Couldn't build the preview, but you can still try sharing.");
@@ -1893,7 +1934,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
       alive = false;
       clearTimeout(t);
     };
-  }, [scene.id, scene.mood, scene.episode, title, theme, draft, crop]);
+  }, [scene.id, scene.mood, scene.episode, title, theme, draft, crop, captionMode]);
 
   useEffect(() => {
     if (!isVideo) return undefined;
@@ -1909,7 +1950,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
   }, [scene.id, isVideo]);
 
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "scene";
-  const shareText = `${title} • ToonVault`;
+  const shareText = captionMode === "emoji" && draft.trim() ? `${title} ${draft.trim()} • ToonVault` : `${title} • ToonVault`;
   const outcome = (r, what) =>
     r === "downloaded" ? `Saved the ${what} to your downloads: this phone couldn't open the share sheet from the app.` : "";
 
@@ -1946,7 +1987,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
       } else {
         const startOffset = mode === "ig15_part2" ? 15 : 0;
         const maxSeconds = mode === "full" ? 600 : 15;
-        const res = await renderFramedStoryVideo(cardScene, blob, { title, comment: draftRef.current, mood, episodeTag, theme, crop, startOffset, maxSeconds, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
+        const res = await renderFramedStoryVideo(cardScene, blob, { title, comment: draftRef.current, emojiOnly: captionMode === "emoji", mood, episodeTag, theme, crop, startOffset, maxSeconds, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
 
         if (!aliveRef.current || ac.signal.aborted) return;
         const file = new File([res.blob], `toonvault-${slug}-story${res.ext}`, { type: res.mimeType });
@@ -2038,17 +2079,47 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
         {!rendering && (
           <div style={{ width: "min(420px, 100%)", display: "flex", flexDirection: "column", gap: 14 }}>
             <div>
-              <ShareLabel>COMMENT</ShareLabel>
-              <textarea
-                value={draft}
-                maxLength={MAX_COMMENT}
-                rows={2}
-                onChange={(e) => changeNote(e.target.value)}
-                placeholder="Write your thoughts on this scene…"
-                aria-label="Your comment on this scene"
-                style={{ width: "100%", boxSizing: "border-box", resize: "none", fontFamily: F.mono, fontSize: 14, color: "#FAF9F5", background: "#1d1d22", border: "3px solid #000000", borderRadius: 0, padding: "8px 10px" }}
-              />
-              <div style={{ fontFamily: F.mono, fontSize: 10, opacity: 0.65, textAlign: "right", marginTop: 2 }}>{draft.length}/{MAX_COMMENT}</div>
+              <ShareLabel>CAPTION</ShareLabel>
+              <div role="tablist" aria-label="Caption type" style={{ display: "flex", border: "3px solid #000000", background: "#1d1d22", marginBottom: 8 }}>
+                {[["text", "TEXT"], ["emoji", "EMOJI ONLY"]].map(([id, lab], i) => {
+                  const on = captionMode === id;
+                  return (
+                    <button key={id} role="tab" aria-selected={on} onClick={() => setCaptionMode(id)} style={{ flex: 1, height: 36, border: "none", borderLeft: i ? "3px solid #000000" : "none", borderRadius: 0, background: on ? "#FFD400" : "transparent", color: on ? "#111111" : "#FAF9F5", fontFamily: F.mono, fontWeight: 700, fontSize: 12, cursor: "pointer", padding: 0 }}>
+                      {lab}
+                    </button>
+                  );
+                })}
+              </div>
+              {captionMode === "text" ? (
+                <>
+                  <textarea
+                    value={draft}
+                    maxLength={MAX_COMMENT}
+                    rows={2}
+                    onChange={(e) => changeNote(e.target.value)}
+                    placeholder="Write your thoughts on this scene…"
+                    aria-label="Your comment on this scene"
+                    style={{ width: "100%", boxSizing: "border-box", resize: "none", fontFamily: F.mono, fontSize: 14, color: "#FAF9F5", background: "#1d1d22", border: "3px solid #000000", borderRadius: 0, padding: "8px 10px" }}
+                  />
+                  <div style={{ fontFamily: F.mono, fontSize: 10, opacity: 0.65, textAlign: "right", marginTop: 2 }}>{draft.length}/{MAX_COMMENT}</div>
+                </>
+              ) : (
+                <>
+                  <input
+                    value={draft}
+                    onChange={(e) => setEmojiCaption(e.target.value)}
+                    placeholder="🔥😭💀"
+                    aria-label="Emoji caption (up to 3 emojis)"
+                    style={{ width: "100%", boxSizing: "border-box", fontFamily: F.mono, fontSize: 26, color: "#FAF9F5", background: "#1d1d22", border: "3px solid #000000", borderRadius: 0, padding: "8px 10px" }}
+                  />
+                  <div style={{ fontFamily: F.mono, fontSize: 10, opacity: 0.65, marginTop: 2 }}>Up to 3 emojis. No words needed.</div>
+                  <div className="sv-shelf" style={{ display: "flex", gap: 6, overflowX: "auto", padding: "8px 2px 4px", scrollbarWidth: "none" }}>
+                    {MOOD_EMOJI_CHOICES.map((e) => (
+                      <button key={e} type="button" onClick={() => addEmoji(e)} aria-label={`Add ${e}`} style={{ flex: "0 0 auto", width: 38, height: 38, borderRadius: 2, border: "3px solid #000000", background: "#1d1d22", fontSize: 20, lineHeight: 1, cursor: "pointer", padding: 0 }}>{e}</button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
             <div>
@@ -2058,7 +2129,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
                   {mood ? (
                     <>
                       <span style={{ width: 30, height: 30, flex: "0 0 auto", display: "flex", alignItems: "center", justifyContent: "center", background: mood.color || "#FFD400", border: "2px solid #000000", fontSize: 17 }}>{mood.icon}</span>
-                      <span style={{ fontFamily: F.mono, fontSize: 13, lineHeight: 1.25, overflowWrap: "anywhere" }}>{mood.label}</span>
+                      {mood.label ? <span style={{ fontFamily: F.mono, fontSize: 13, lineHeight: 1.25, overflowWrap: "anywhere" }}>{mood.label}</span> : <span style={{ fontFamily: F.mono, fontSize: 13, opacity: 0.7 }}>Emoji only</span>}
                     </>
                   ) : (
                     <span style={{ fontFamily: F.mono, fontSize: 13, opacity: 0.6 }}>No mood picked</span>
@@ -2156,7 +2227,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
 
       {moodPick && (
         <MoodPicker
-          scenes={[]}
+          scenes={[scene]}
           hideCounts
           clearText="NO MOOD"
           active={scene.mood}
@@ -2301,9 +2372,9 @@ function MoodSquare({ mood, count, on, onClick }) {
     <button
       className="sv-btn"
       onClick={onClick}
-      aria-label={`${mood.label} (${count})`}
+      aria-label={`${mood.label || mood.icon} (${count})`}
       aria-pressed={on}
-      title={mood.label}
+      title={mood.label || mood.icon}
       style={{ position: "relative", flex: "0 0 auto", width: 40, height: 40, border: nbBorder, borderRadius: 2, background: on ? NB.yellow : NB.dark, boxShadow: nbShadow(2), fontSize: 20, lineHeight: 1, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0 }}
     >
       {mood.icon}
@@ -2316,6 +2387,13 @@ function MoodStrip({ scenes, active, onPick, onOpenPicker }) {
   const counts = {};
   scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
   const list = MOODS.filter((m) => counts[m.id] || active === m.id);
+  const seen = new Set(list.map((m) => m.id));
+  scenes.forEach((s) => {
+    if (s.mood && !seen.has(s.mood)) {
+      const m = moodOnScene(s);
+      if (m) { list.push(m); seen.add(m.id); }
+    }
+  });
   return (
     <div className="sv-shelf" style={{ display: "flex", gap: 12, overflowX: "auto", padding: "8px 10px 10px 3px", margin: "0 0 4px", scrollbarWidth: "none", WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
       {list.map((m) => (
@@ -2337,6 +2415,15 @@ function MoodPicker({ scenes, active, onPick, onClear, onNew, onClose, hideCount
   useBackLayer(true, onClose);
   const counts = {};
   scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
+  const extra = [];
+  const seenIds = new Set(MOODS.map((m) => m.id));
+  scenes.forEach((s) => {
+    if (s.mood && !seenIds.has(s.mood)) {
+      const m = moodOnScene(s);
+      if (m) { extra.push(m); seenIds.add(m.id); }
+    }
+  });
+  const allMoods = [...MOODS, ...extra];
   return createPortal(
     <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 945, background: "rgba(10,10,12,0.85)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
       <div onClick={(e) => e.stopPropagation()} style={{ width: "min(480px, 100%)", maxHeight: "78vh", overflowY: "auto", boxSizing: "border-box", background: NB.dark, borderTop: `4px solid ${NB.ink}`, borderLeft: nbBorder, borderRight: nbBorder, padding: "14px 14px calc(16px + env(safe-area-inset-bottom, 0px))", color: "#ffffff" }}>
@@ -2345,11 +2432,11 @@ function MoodPicker({ scenes, active, onPick, onClear, onNew, onClose, hideCount
           <button className="sv-btn" onClick={onClose} aria-label="Close" style={{ width: 36, height: 36, border: nbBorder, borderRadius: 2, background: NB.paper, color: NB.ink, fontFamily: F.display, fontSize: 20, cursor: "pointer", padding: 0, boxShadow: nbShadow(2) }}>✕</button>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 12 }}>
-          {MOODS.map((m) => {
+          {allMoods.map((m) => {
             const n = counts[m.id] || 0;
             const on = active === m.id;
             return (
-              <button key={m.id} className="sv-btn" onClick={() => onPick(m.id)} aria-pressed={on} aria-label={`${m.label} (${n})`} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "8px 2px 6px", border: nbBorder, borderRadius: 2, background: on ? NB.yellow : "#1d1d22", color: on ? NB.onYellow : "#ffffff", boxShadow: nbShadow(3), cursor: "pointer", opacity: !hideCounts && n === 0 && !on ? 0.6 : 1 }}>
+              <button key={m.id} className="sv-btn" onClick={() => onPick(m.id)} aria-pressed={on} aria-label={`${m.label || m.icon} (${n})`} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "8px 2px 6px", border: nbBorder, borderRadius: 2, background: on ? NB.yellow : "#1d1d22", color: on ? NB.onYellow : "#ffffff", boxShadow: nbShadow(3), cursor: "pointer", opacity: !hideCounts && n === 0 && !on ? 0.6 : 1 }}>
                 <span style={{ fontSize: 26, lineHeight: 1 }}>{m.icon}</span>
                 <span style={{ fontFamily: F.mono, fontSize: 9, lineHeight: 1.15, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</span>
                 {!hideCounts && <span style={{ position: "absolute", right: -6, top: -8, minWidth: 18, height: 18, padding: "0 4px", boxSizing: "border-box", background: NB.ink, color: "#ffffff", border: "2px solid #ffffff", fontFamily: F.mono, fontWeight: 700, fontSize: 10, lineHeight: "14px", textAlign: "center" }}>{n}</span>}
@@ -2370,7 +2457,7 @@ function MoodPicker({ scenes, active, onPick, onClear, onNew, onClose, hideCount
 }
 
 function SceneCard({ scene, show, label, onOpen }) {
-  const mood = MOODS.find((m) => m.id === scene.mood);
+  const mood = moodOnScene(scene);
   const vid = isVideoScene(scene);
   const chip = { position: "absolute", fontFamily: F.mono, fontWeight: 700, lineHeight: 1.2, background: "#111111", color: "#ffffff", border: "2px solid #000000", borderRadius: 2 };
   return (
@@ -2495,6 +2582,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const [moodFilter, setMoodFilter] = useState(null);
   const [moodsVer, setMoodsVer] = useState(0); // bumps when the mood list changes so everything redraws
   const [moodEditor, setMoodEditor] = useState(false);
+  const [moodEditorSceneId, setMoodEditorSceneId] = useState(null); // scene for a one-off mood; null = filter mood
   const [epForId, setEpForId] = useState(null);
   const [noteForId, setNoteForId] = useState(null);
   const [moodPickerOpen, setMoodPickerOpen] = useState(false);
@@ -2799,10 +2887,25 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     const gone = new Set(session.items.map((i) => i.id));
     commitPending(pendingRef.current.filter((i) => !gone.has(i.id)));
   };
+  const openMoodEditor = (sc = null) => {
+    setMoodEditorSceneId(sc ? sc.id : null);
+    setMoodEditor(true);
+  };
+
+  // One-off mood: saved on the scene only, not added to the reusable mood list.
+  const addOneOffMood = async (sceneId, m) => {
+    const sc = scenesRef.current.find((x) => x.id === sceneId);
+    if (!sc) return;
+    const id = "oneoff:" + Date.now().toString(36);
+    const n = { ...sc, mood: id, moodIcon: m.icon, moodLabel: m.label || "", moodColor: m.color };
+    commitScenes(scenesRef.current.map((x) => (x.id === sceneId ? n : x)));
+    await store.set(K_SCENE + sc.id, JSON.stringify(n));
+  };
+
 
   // ---- scenes ----
   const setMood = async (sc, moodId) => {
-    const n = { ...sc, mood: sc.mood === moodId ? null : moodId };
+    const n = { ...sc, mood: sc.mood === moodId ? null : moodId, moodIcon: undefined, moodLabel: undefined, moodColor: undefined };
     commitScenes(scenesRef.current.map((s) => (s.id === sc.id ? n : s)));
     await store.set(K_SCENE + sc.id, JSON.stringify(n));
   };
@@ -3186,7 +3289,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           onMood={(sc, m) => setMood(sc, m)}
           onEpisodeOpen={(sc) => setEpForId(sc.id)}
           onNoteOpen={(sc) => setNoteForId(sc.id)}
-          onAddMood={() => setMoodEditor(true)}
+          onAddMood={(sc) => openMoodEditor(sc)}
           onShare={(sc) => setShareFor(sc)}
           onDelete={(sc) => deleteScene(sc)}
         />
@@ -3197,11 +3300,19 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           active={moodFilter}
           onPick={(id) => { setMoodFilter((p) => (p === id ? null : id)); setMoodPickerOpen(false); }}
           onClear={() => { setMoodFilter(null); setMoodPickerOpen(false); }}
-          onNew={() => { setMoodPickerOpen(false); setMoodEditor(true); }}
+          onNew={() => { setMoodPickerOpen(false); openMoodEditor(null); }}
           onClose={() => setMoodPickerOpen(false)}
         />
       )}
-      {moodEditor && <MoodEditor onAdd={addCustomMood} onRemove={removeCustomMood} onClose={() => setMoodEditor(false)} />}
+      {moodEditor && (
+        <MoodEditor
+          applyTo={moodEditorSceneId ? scenes.find((x) => x.id === moodEditorSceneId) || null : null}
+          onAdd={addCustomMood}
+          onAddOnce={(m) => addOneOffMood(moodEditorSceneId, m)}
+          onRemove={removeCustomMood}
+          onClose={() => { setMoodEditor(false); setMoodEditorSceneId(null); }}
+        />
+      )}
       {epForId && scenes.find((x) => x.id === epForId) && (
         <EpisodePicker
           scene={scenes.find((x) => x.id === epForId)}
@@ -3227,7 +3338,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           onClose={() => setShareFor(null)}
           onMood={(m) => setMood(scenes.find((x) => x.id === shareFor.id) || shareFor, m)}
           onNote={(t) => setNote(scenes.find((x) => x.id === shareFor.id) || shareFor, t)}
-          onAddMood={() => setMoodEditor(true)}
+          onAddMood={() => openMoodEditor(scenes.find((x) => x.id === shareFor.id) || shareFor)}
         />
       )}
 

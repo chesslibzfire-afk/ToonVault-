@@ -7,7 +7,7 @@ import { searchTV, posterUrl, discoverByGenre } from "./tmdb";
 import SceneVault from "./SceneVaultV7";
 import Tracker from "./Tracker";
 import { shareFile, cleanShareCache, shareCacheBytes } from "./shareTools2";
-import { useVaultData, SCENE_MOODS } from "./vaultData";
+import { useVaultData, SCENE_MOODS, moodOnScene } from "./vaultData";
 import { Share2, Download, KeyRound, Pencil, Clapperboard, ListChecks, UserRound } from "lucide-react";
 import { useBackLayer, setRootBackHandler } from "./backNav";
 import { APP_NAME, loadBrandLogo, drawBrandLogo, LOGO_SRC } from "./brand";
@@ -695,9 +695,18 @@ function ShareImageButton({ make, filename, title, text, label = "Share as image
 
 function moodMixFrom(scenes) {
   const counts = {};
-  scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
+  const seen = new Map();
+  scenes.forEach((s) => {
+    if (!s.mood) return;
+    counts[s.mood] = (counts[s.mood] || 0) + 1;
+    if (!seen.has(s.mood)) {
+      const m = moodOnScene(s) || SCENE_MOODS.find((x) => x.id === s.mood);
+      if (m) seen.set(s.mood, m);
+    }
+  });
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const rows = SCENE_MOODS.filter((m) => counts[m.id])
+  const rows = [...seen.values()]
+    .filter((m) => counts[m.id])
     .map((m) => ({ ...m, count: counts[m.id], percent: Math.round((counts[m.id] / total) * 100) }))
     .sort((a, b) => b.count - a.count);
   return { rows, total };
