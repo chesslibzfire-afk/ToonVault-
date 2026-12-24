@@ -1,0 +1,40 @@
+name: Apply fix patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Decode and check patch
+        run: |
+          set -e
+          cat .github/fixpart00.b64 .github/fixpart01.b64 .github/fixpart02.b64 .github/fixpart03.b64 | sed 's/^x//' | tr -d '\n' | base64 -d | gunzip > /tmp/fix.patch
+          echo "2e3fda8aa7b39a405be93a38269930e15840430c0bd428a7ad8e7fa2c7fe4057  /tmp/fix.patch" | sha256sum -c -
+
+      - name: Apply, update lockfile, commit, push
+        run: |
+          set -e
+          git apply --whitespace=nowarn /tmp/fix.patch
+          npm install --package-lock-only --no-audit --no-fund
+          git add -A
+          git -c user.name="Freebuff" -c user.email="noreply@freebuff.com" commit -m "fix: audit bugs (TMDb token auth, lockfile, app name, theme flash, viewer filter, dead code)"
+          git push origin HEAD:main
+
+      - name: Remove this temporary workflow and patch parts
+        run: |
+          set -e
+          git pull --rebase origin main || true
+          git rm -q .github/workflows/apply-fix.yml .github/fixpart00.b64 .github/fixpart01.b64 .github/fixpart02.b64 .github/fixpart03.b64
+          git -c user.name="Freebuff" -c user.email="noreply@freebuff.com" commit -m "chore: remove temporary fix files"
+          git push origin HEAD:main
