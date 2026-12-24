@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { storage } from "./storage";
-import { searchTV, posterUrl } from "./tmdb";
+import { searchTV, posterUrl, tmdbFetch } from "./tmdb";
 import { SCENE_MOODS as MOODS, loadCustomMoods, saveCustomMoods, moodOnScene } from "./vaultData";
 import { saveClipBlob, getClipBlob, deleteClipBlob } from "./videoStore";
 import { shareFile, drawStoryCard } from "./shareTools2";
@@ -460,9 +460,7 @@ const isAnimation = (r) => (Array.isArray(r.genre_ids) ? r.genre_ids.includes(TM
 async function searchTmdbPages(kind, key, q) {
   const lists = await Promise.all(
     [1, 2].map(async (page) => {
-      const r = await fetch(`https://api.themoviedb.org/3/search/${kind}?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(q)}&include_adult=false&page=${page}`);
-      if (!r.ok) throw new Error("TMDb " + r.status);
-      const j = await r.json();
+      const j = await tmdbFetch(`/search/${kind}`, key, { query: q, include_adult: "false", page: String(page) });
       return j.results || [];
     })
   );
@@ -631,7 +629,7 @@ function AddShowSheet({ tmdbKey, onSaveKey, onPick, onPickMany, owned = [], onCl
                 return (
                 <button
                   key={r.id}
-                  onClick={() => (multi ? (have ? null : togglePick(r)) : onPick({ name: r.name, tmdbId: r.id, poster: posterUrl(r.poster_path) }))}
+                  onClick={() => (multi ? (have ? null : togglePick(r)) : onPick({ name: r.name, tmdbId: r.id, poster: posterUrl(r.poster_path), media: r.media || "tv" }))}
                   aria-pressed={multi ? on : undefined}
                   aria-label={multi ? `${on ? "Deselect" : "Select"} ${r.name}` : undefined}
                   style={{ background: "none", border: "none", padding: 0, textAlign: "left", cursor: have ? "default" : "pointer", opacity: have ? 0.5 : 1, position: "relative" }}
@@ -1036,29 +1034,6 @@ const SHARE_THEMES = [
   { id: "glass", label: "Glass" },
 ];
 
-function SceneTile({ scene, onOpen, dim }) {
-  const mood = moodOnScene(scene);
-  const small = { position: "absolute", fontFamily: F.mono, fontWeight: 700, lineHeight: 1.2, border: "2px solid #FAF9F5", background: "#14140f", color: "#FAF9F5" };
-  return (
-    <button
-      onClick={onOpen}
-      aria-label="Open scene"
-      style={{ position: "relative", padding: 0, aspectRatio: "3 / 4", width: "100%", border: `2px solid ${C.ink}`, background: C.bg, boxShadow: `3px 3px 0 ${C.shadow}`, borderRadius: 14, overflow: "hidden", cursor: "pointer", opacity: dim ? 0.18 : 1, transition: "opacity 0.15s ease" }}
-    >
-      {scene.thumb ? (
-        <img src={scene.thumb} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
-      ) : (
-        <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: F.display, fontSize: 18, color: C.ink }}>
-          {isVideoScene(scene) ? "CLIP" : "SCENE"}
-        </div>
-      )}
-      {scene.episode && <span style={{ ...small, left: 4, top: 4, fontSize: 9, padding: "1px 5px", maxWidth: "80%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scene.episode}</span>}
-      {isVideoScene(scene) && <span style={{ ...small, left: 4, bottom: 4, fontSize: 10, padding: "0 6px", color: "#FFD21F" }}>▶</span>}
-      {mood && <span style={{ position: "absolute", right: 4, bottom: 4, width: 24, height: 24, borderRadius: "50%", background: mood.color, border: "2px solid #14140f", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, lineHeight: 1 }}>{mood.icon}</span>}
-    </button>
-  );
-}
-
 function MoodBoard({ scenes, active, onPick, onAddMood }) {
   const counts = {};
   scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
@@ -1089,42 +1064,6 @@ function MoodBoard({ scenes, active, onPick, onAddMood }) {
         })}
         <Bubble icon="＋" label="Add your own mood" dashed size={44} onClick={onAddMood} />
       </div>
-    </div>
-  );
-}
-
-function Timeline({ scenes, showById, matchMood, onOpen }) {
-  const groups = [];
-  scenes.forEach((s) => {
-    const k = dayKey(s.ts);
-    const last = groups[groups.length - 1];
-    if (last && last.k === k) last.items.push(s);
-    else groups.push({ k, ts: s.ts, items: [s] });
-  });
-  return (
-    <div>
-      {groups.map((gr) => {
-        const names = [];
-        gr.items.forEach((s) => { const sh = showById(s.showId); if (sh && !names.includes(sh.name)) names.push(sh.name); });
-        return (
-          <div key={gr.k} style={{ marginBottom: 18 }}>
-            <div style={{ position: "sticky", top: 0, zIndex: 5, background: C.bg, borderBottom: `2px solid ${C.ink}`, padding: "6px 0", marginBottom: 10, display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-              <span style={{ fontFamily: F.display, fontSize: 20, letterSpacing: 1 }}>{fmtDay(gr.ts).toUpperCase()}</span>
-              <span style={{ fontFamily: F.mono, fontSize: 10, textAlign: "right", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "60%" }}>
-                {gr.items.length} scene{gr.items.length === 1 ? "" : "s"}{names.length ? ` · ${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""}` : ""}
-              </span>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
-              {gr.items.map((s) => (
-                <div key={s.id}>
-                  <SceneTile scene={s} dim={!matchMood(s)} onOpen={() => onOpen(s)} />
-                  <div style={{ fontFamily: F.mono, fontSize: 9, textAlign: "center", marginTop: 3 }}>{fmtClock(s.ts)}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-      })}
     </div>
   );
 }
@@ -1220,9 +1159,7 @@ function MoodEditor({ onAdd, onRemove, onClose, applyTo = null, onAddOnce = null
 
 const tmdbCache = {};
 async function tmdbGet(path, key) {
-  const r = await fetch(`https://api.themoviedb.org/3${path}?api_key=${encodeURIComponent(key)}`);
-  if (!r.ok) throw new Error("TMDb " + r.status);
-  return r.json();
+  return tmdbFetch(path, key);
 }
 const parseEpisodeTag = (str) => {
   const m = /S(\d+)\s*[·.\-_ ]*\s*E(\d+)/i.exec(str || "");
@@ -2578,7 +2515,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const [pending, setPending] = useState([]);
   const [filter, setFilter] = useState("all");
   const [mediaFilter, setMediaFilter] = useState("all"); // all | video | image
-  const [layout, setLayoutState] = useState("cards"); // cards | wall | timeline
   const [moodFilter, setMoodFilter] = useState(null);
   const [moodsVer, setMoodsVer] = useState(0); // bumps when the mood list changes so everything redraws
   const [moodEditor, setMoodEditor] = useState(false);
@@ -2591,18 +2527,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   }, []);
   const [viewerId, setViewerId] = useState(null);
   const [wrappedOpen, setWrappedOpen] = useState(false);
-  useEffect(() => {
-    store.get("sv:layout").then((v) => {
-      if (v === "cards" || v === "wall" || v === "timeline") setLayoutState(v);
-    });
-  }, []);
-  useEffect(() => {
-    if (layout !== "cards") setLayoutState("cards"); // the new screen is the 2-column card grid only
-  }, [layout]);
-  const setLayout = (v) => {
-    setLayoutState(v);
-    store.set("sv:layout", v);
-  };
   const [modal, setModal] = useState(null); // {type:'add'|'switch'|'switch-add', session?}
   const [busy, setBusy] = useState(null);
   const [notice, setNotice] = useState("");
@@ -3205,14 +3129,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
                 ? mediaFilter === "cards" ? "No decorated scenes here yet. Add a mood, comment or episode." : `No ${mediaFilter === "video" ? "clips" : "shots"} here yet.`
                 : "Nothing saved in this show yet. Tap UPLOAD above to add screenshots and clips straight to it."}
             </div>
-          ) : layout === "wall" ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
-              {visible.map((sc) => (
-                <SceneTile key={sc.id} scene={sc} dim={!matchMood(sc)} onOpen={() => openViewer(sc)} />
-              ))}
-            </div>
-          ) : layout === "timeline" ? (
-            <Timeline scenes={visible} showById={showById} matchMood={matchMood} onOpen={openViewer} />
           ) : shownCards.length === 0 ? (
             <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>No scenes with that mood yet.</div>
           ) : (
@@ -3282,7 +3198,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
 
       {viewerId && (
         <Viewer
-          scenes={visible}
+          scenes={shownCards}
           startId={viewerId}
           showById={showById}
           onClose={() => setViewerId(null)}

@@ -110,6 +110,13 @@ export function applyTheme(key) {
   } catch (e) { /* ignore */ }
 }
 
+// Keep a small copy in localStorage so the first paint after a reload has the right theme
+export function saveTheme(key) {
+  try {
+    window.localStorage.setItem("cvd:personal:app-theme", resolveTheme(key));
+  } catch (e) { /* ignore */ }
+}
+
 applyTheme(initialTheme());
 
 /* ---------- picker ---------- */

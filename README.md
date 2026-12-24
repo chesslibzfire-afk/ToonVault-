@@ -14,7 +14,7 @@ and share recap cards. It runs as a website and as an Android app.
 - **Tracker**: follow show progress, tick off episodes, and jump back to the
   show you are watching now.
 - **Profile**: see stats, pick a theme, set your TMDb API key, manage stored
-  clips, make a backup or restore from one, and sign in (optional).
+  clips, and make a backup or restore from one.
 
 ## Tech stack
 
@@ -22,7 +22,6 @@ and share recap cards. It runs as a website and as an Android app.
 - Capacitor 8 (wraps the app for Android)
 - IndexedDB for saved data, with a localStorage fallback. Old localStorage
   data is moved across once, automatically.
-- Optional Supabase account (email sign in)
 - TMDb API for show search and posters
 - `lucide-react` icons and `mp4-muxer` for story video export
 
@@ -46,7 +45,6 @@ src/storage.js              IndexedDB store (with localStorage fallback)
 src/videoStore.js           keeps clip video files on the device
 src/zipStore.js             backup and restore in ZIP format
 src/shareTools2.js          share files and images
-src/supabase.js             optional account service (configured at runtime)
 src/tmdb.js                 TMDb API wrapper
 src/themes.jsx, brand.js    themes and shared branding
 src/app-icon.png            source image for the Android app icon
@@ -84,11 +82,8 @@ server is needed to use the app.
 - **TMDb key**: paste your own API key in the app, in the Add Show sheet or
   under Profile. The Android build also reads an optional `VITE_TMDB_KEY`
   secret from GitHub Actions.
-- **Supabase (optional)**: create a free project at
-  [supabase.com](https://supabase.com), then paste the project URL and the
-  anon public key in the app's account screen. You can also copy
-  `.env.example` to `.env` and fill in `VITE_SUPABASE_URL` and
-  `VITE_SUPABASE_ANON_KEY` for local runs. Never commit the `.env` file.
+- **Local runs**: copy `.env.example` to `.env` and set `VITE_TMDB_KEY`
+  if you want a built-in TMDb key. Never commit the `.env` file.
 
 ## Website (GitHub Pages)
 

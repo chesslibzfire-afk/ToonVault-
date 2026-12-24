@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, createContext, useContext } from "react";
 import { createPortal } from "react-dom";
 import { storage, storageBackend } from "./storage";
-import { THEMES, THEME_CSS, FONT_IMPORT, ThemePicker, resolveTheme, initialTheme, applyTheme } from "./themes";
-import { configureSupabase, isConfigured, signUpWithEmail, signInWithEmail, signOut as supabaseSignOut, onAuthChange, getCurrentUser } from "./supabase";
+import { THEMES, THEME_CSS, FONT_IMPORT, ThemePicker, resolveTheme, initialTheme, applyTheme, saveTheme } from "./themes";
 import { searchTV, posterUrl, discoverByGenre } from "./tmdb";
 import SceneVault from "./SceneVaultV7";
 import Tracker from "./Tracker";
@@ -146,9 +145,6 @@ export default function CartoonVerseDaily() {
   const [avatarEmoji, setAvatarEmoji] = useState("🦸");
   const [avatarColor, setAvatarColor] = useState("yellow");
   const [memberSince, setMemberSince] = useState("");
-  const [supabaseConfigured, setSupabaseConfigured] = useState(false);
-  const [supabaseUser, setSupabaseUser] = useState(null);
-  const [authBusy, setAuthBusy] = useState(false);
 
   const triggerBurst = (text, color, variant) => {
     setBurst({ text, color, variant, id: Date.now() });
@@ -170,7 +166,11 @@ export default function CartoonVerseDaily() {
           storage.get("profile-color", false).catch(() => null),
           storage.get("member-since", false).catch(() => null),
         ]);
-        if (themeRes && themeRes.value) setTheme(resolveTheme(themeRes.value));
+        if (themeRes && themeRes.value) {
+          const t = resolveTheme(themeRes.value);
+          setTheme(t);
+          saveTheme(t);
+        }
         if (nameRes && nameRes.value) setDisplayName(nameRes.value);
         if (emojiRes && emojiRes.value) setAvatarEmoji(emojiRes.value);
         if (colorRes && colorRes.value) setAvatarColor(colorRes.value);
@@ -189,6 +189,7 @@ export default function CartoonVerseDaily() {
 
   const changeTheme = async (next) => {
     setTheme(next);
+    saveTheme(next);
     try { await storage.set("app-theme", next, false); } catch (e) { console.error(e); }
   };
 
@@ -205,71 +206,6 @@ export default function CartoonVerseDaily() {
   const saveAvatarColor = async (next) => {
     setAvatarColor(next);
     try { await storage.set("profile-color", next, false); } catch (e) { console.error(e); }
-  };
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const [urlRes, keyRes] = await Promise.all([
-          storage.get("supabase-url", false).catch(() => null),
-          storage.get("supabase-anon-key", false).catch(() => null),
-        ]);
-        if (urlRes && urlRes.value && keyRes && keyRes.value) {
-          configureSupabase(urlRes.value, keyRes.value);
-          setSupabaseConfigured(true);
-          const user = await getCurrentUser().catch(() => null);
-          setSupabaseUser(user);
-        }
-      } catch (e) {}
-    })();
-  }, []);
-
-  useEffect(() => {
-    if (!supabaseConfigured) return;
-    const unsubscribe = onAuthChange((user) => setSupabaseUser(user));
-    return unsubscribe;
-  }, [supabaseConfigured]);
-
-  const connectSupabase = async (url, anonKey) => {
-    if (!url.trim() || !anonKey.trim()) return { ok: false, error: "Both fields are required." };
-    try {
-      configureSupabase(url.trim(), anonKey.trim());
-      await storage.set("supabase-url", url.trim(), false);
-      await storage.set("supabase-anon-key", anonKey.trim(), false);
-      setSupabaseConfigured(true);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e.message || "Couldn't connect." };
-    }
-  };
-
-  const handleSignUp = async (email, password) => {
-    setAuthBusy(true);
-    try {
-      await signUpWithEmail(email, password);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e.message || "Sign up failed." };
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignIn = async (email, password) => {
-    setAuthBusy(true);
-    try {
-      await signInWithEmail(email, password);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e.message || "Sign in failed." };
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    await supabaseSignOut();
-    setSupabaseUser(null);
   };
 
   return (

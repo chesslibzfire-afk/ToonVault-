@@ -5,7 +5,7 @@
 const BASE_URL = "https://api.themoviedb.org/3";
 export const IMAGE_BASE = "https://image.tmdb.org/t/p";
 
-async function tmdbFetch(path, apiKey, params = {}) {
+export async function tmdbFetch(path, apiKey, params = {}) {
   // Clean pasted keys (stray spaces/newlines are the #1 cause of "invalid key")
   const key = (apiKey || "").replace(/\s+/g, "");
   // Long keys are TMDb "API Read Access Tokens" (v4) and go in a header;
