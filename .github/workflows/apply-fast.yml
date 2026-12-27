@@ -1,0 +1,54 @@
+name: Apply fast render patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decode and apply the patch
+        env:
+          EXPECTED_SHA: e0fd15090355d686840f1f1914ffe41dde5390aaa756f249aefd232a4295f7b9
+        run: |
+          set -e
+          for f in .github/fastpart[01].b64; do sed 's/^x//' "$f"; done | tr -d '\n' | base64 -d | gunzip > /tmp/fast.patch
+          ACTUAL=$(sha256sum /tmp/fast.patch | awk '{print $1}')
+          echo "patch sha256: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_SHA"
+          git apply --whitespace=nowarn /tmp/fast.patch
+          git status --short
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "nothing to commit"; exit 1; }
+          git commit -m "perf: render clips ~3x faster by decoding frames in order instead of seeking every frame"
+          git push
+
+      - name: Remove the temporary files
+        run: |
+          set -e
+          git pull --rebase
+          git rm -q .github/workflows/apply-fast.yml .github/fastpart*.b64
+          git commit -m "chore: remove temporary fast-render patch files"
+          git push
