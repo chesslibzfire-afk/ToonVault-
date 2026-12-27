@@ -31,6 +31,7 @@ const CARD_FILL = 0.92; // card width as a share of the canvas width
 const LIFT = 36; // keeps the card clear of the Reels buttons that sit low on the right
 
 export const MAX_COMMENT = 120;
+const FOOTER_H = 80;
 
 // "scene" = the cream comic-page card. The others only change the mat colours; the blocks stay the same.
 export const CARD_THEMES = {
@@ -165,7 +166,7 @@ export function layoutCard(g, aspect, d) {
   const hasBar = !!(barText || ep || mood);
   const barH = hasBar ? Math.max(78, lines.length * lineH + 30) : 0;
 
-  const footerH = 80;
+  const footerH = FOOTER_H;
 
   // vertical stack: PAD, media, GAP, title, GAP, bar, GAP, footer, PAD
   const cardH = PAD + mediaH + PAD + titleH + (hasBar ? PAD + barH : 0) + PAD + footerH + PAD;
@@ -181,6 +182,47 @@ export function layoutCard(g, aspect, d) {
     barY, barH, hasBar, lines, lineH, leftPad, stamp, epText, epW, note, mood, placeholder, emojiOnly,
     footerY, footerH, duration: d.isVideo ? d.duration : 0,
   };
+}
+
+/**
+ * One fixed card for several clips. Each clip keeps its own title, comment/mood and episode tag,
+ * but every block gets the room the largest clip needs, so the frame and picture window never jump
+ * when the combined video switches clips.
+ *
+ * entries: [{ aspect, d }] in play order (d as for layoutCard).
+ * Returns one layout per entry, all sharing the same geometry; pass each with its own d to drawCardStatic.
+ */
+export function layoutCardShared(g, entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const lays = list.map((e) => layoutCard(g, e.aspect, e.d));
+  if (!lays.length) return [];
+  const base = lays[0];
+  const mediaH = Math.max(...lays.map((L) => L.mediaH));
+  const titleH = Math.max(...lays.map((L) => L.titleH));
+  const hasBar = lays.some((L) => L.hasBar);
+  const barH = Math.max(0, ...lays.map((L) => (L.hasBar ? L.barH : 0)));
+
+  const cardH = PAD + mediaH + PAD + titleH + (hasBar ? PAD + barH : 0) + PAD + FOOTER_H + PAD;
+  const cardY = Math.max(20, Math.round((CARD_H - cardH) / 2) - LIFT);
+  const mediaX = base.cardX + PAD;
+  const mediaY = cardY + PAD;
+  const titleY = mediaY + mediaH + PAD;
+  const barY = titleY + titleH + PAD;
+  const footerY = (hasBar ? barY + barH : titleY + titleH) + PAD;
+
+  const master = {
+    cardX: base.cardX, cardY, cardW: base.cardW, cardH,
+    mediaX, mediaY, mediaW: base.mediaW, mediaH,
+    titleY, titleH, barY, barH, hasBar,
+    footerY, footerH: FOOTER_H,
+  };
+  return lays.map((L) => ({
+    ...master,
+    titleLines: L.titleLines, titlePx: L.titlePx, titleLineH: L.titleLineH,
+    lines: L.lines, lineH: L.lineH, leftPad: L.leftPad, stamp: L.stamp,
+    epText: L.epText, epW: L.epW, note: L.note, mood: L.mood,
+    placeholder: L.placeholder, emojiOnly: L.emojiOnly, duration: L.duration,
+  }));
 }
 
 /** Draws the backdrop, mat, title bar, mood bar and footer. The artwork window is left black. */

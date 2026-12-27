@@ -1,8 +1,9 @@
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
 import { loadBrandLogo } from "./brand";
-import { layoutCard, drawCardStatic, drawMediaOverlay } from "./cardLayout";
-import { detectVideoBars, cropRect } from "./autoCrop";
+import { layoutCard, layoutCardShared, drawCardStatic, drawCardImage, drawMediaOverlay } from "./cardLayout";
+import { detectVideoBars, detectBars, cropRect } from "./autoCrop";
 import { readDuration } from "./videoLength";
+import { STILL_SECONDS } from "./clipCombine";
 
 // Renders a clip INSIDE the comic-book 9:16 story card and records it as a playable video.
 //
@@ -463,5 +464,459 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     } catch (e) { /* ignore */ }
     video.remove();
     URL.revokeObjectURL(url);
+  }
+}
+
+/* ------------------------------ combined clips (several clips, one video, hard cuts) ------------------------------ */
+
+// Draws one still picture (a screenshot clip) inside the card frame.
+function drawStillFrame(g, staticCanvas, L, img, d, crop) {
+  const k = L.scale || 1;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(staticCanvas, 0, 0);
+  g.setTransform(k, 0, 0, k, 0, 0);
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  drawCardImage(g, L, img, d, crop);
+  drawMediaOverlay(g, L);
+}
+
+function writeSilence(aEnc, startSample, samples, rate, step) {
+  for (let off = 0; off < samples; off += step) {
+    const len = Math.min(step, samples - off);
+    const planar = new Float32Array(len * 2); // zeros = silence
+    const ad = new AudioData({
+      format: "f32-planar",
+      sampleRate: rate,
+      numberOfFrames: len,
+      numberOfChannels: 2,
+      timestamp: Math.round(((startSample + off) / rate) * 1_000_000),
+      data: planar,
+    });
+    aEnc.encode(ad);
+    ad.close();
+  }
+}
+
+// WebCodecs path for the combined video: every clip is drawn with its own card still, and the audio
+// of every clip is joined in order on one timeline (silence where a screenshot is shown).
+async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) {
+  const { size, built, canvas, g } = ctx;
+  if (typeof VideoEncoder === "undefined") return null;
+  const cfg = { codec: size.codec, width: size.w, height: size.h, bitrate: size.bps, framerate: 30 };
+  const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+  if (!sup.supported) return null;
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: { codec: "avc", width: size.w, height: size.h },
+    audio: { codec: "aac", numberOfChannels: 2, sampleRate: 44100 },
+    fastStart: "in-memory",
+  });
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (e) => { throw e; },
+  });
+  encoder.configure(cfg);
+
+  const fps = 30;
+  const totalFrames = Math.max(1, Math.round(total * fps));
+  let ci = 0;
+  for (let i = 0; i < totalFrames; i++) {
+    throwIfAborted();
+    const t = Math.min(total, i / fps);
+    while (ci < built.length - 1 && t >= built[ci].end) ci++;
+    const clip = built[ci];
+    const local = Math.max(0, Math.min(clip.window, t - clip.start));
+    if (clip.kind === "video") {
+      clip.video.currentTime = local;
+      await new Promise((res) => {
+        const tm = setTimeout(res, 400);
+        clip.video.onseeked = () => { clearTimeout(tm); res(); };
+      });
+      throwIfAborted();
+      drawFrame(g, clip.staticCanvas, clip.L, clip.video);
+    } else {
+      drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
+    }
+    const frame = new VideoFrame(canvas, { timestamp: Math.round(t * 1_000_000), duration: Math.round(1_000_000 / fps) });
+    encoder.encode(frame, { keyFrame: i % 30 === 0 || local < 0.001 });
+    frame.close();
+    if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, total);
+  }
+
+  let hasAudio = false;
+  try {
+    if (typeof AudioEncoder !== "undefined") {
+      const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
+      const aEnc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: () => {} });
+      aEnc.configure({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 44100, bitrate: 128000 });
+      const step = 1024;
+      const RATE = 44100;
+      let timelineSample = 0;
+      for (const clip of built) {
+        throwIfAborted();
+        const segSamples = Math.round(clip.window * RATE);
+        let wrote = false;
+        if (clip.kind === "video" && clip.blob) {
+          try {
+            const audioBuf = await ac.decodeAudioData(await clip.blob.arrayBuffer());
+            const ch = Math.min(2, audioBuf.numberOfChannels);
+            const have = Math.max(0, Math.min(segSamples, audioBuf.length));
+            const a = audioBuf.getChannelData(0);
+            const b = audioBuf.getChannelData(ch > 1 ? 1 : 0);
+            for (let off = 0; off < have; off += step) {
+              const len = Math.min(step, have - off);
+              const planar = new Float32Array(len * 2);
+              planar.set(a.subarray(off, off + len), 0);
+              planar.set(b.subarray(off, off + len), len);
+              const ad = new AudioData({
+                format: "f32-planar",
+                sampleRate: RATE,
+                numberOfFrames: len,
+                numberOfChannels: 2,
+                timestamp: Math.round(((timelineSample + off) / RATE) * 1_000_000),
+                data: planar,
+              });
+              aEnc.encode(ad);
+              ad.close();
+            }
+            if (have > 0) { wrote = true; hasAudio = true; }
+            if (segSamples > have) writeSilence(aEnc, timelineSample + have, segSamples - have, RATE, step);
+          } catch (e) {
+            wrote = false;
+          }
+        }
+        if (!wrote) writeSilence(aEnc, timelineSample, segSamples, RATE, step);
+        timelineSample += segSamples;
+      }
+      await aEnc.flush();
+      aEnc.close();
+      await ac.close();
+    }
+  } catch (e) {
+    hasAudio = false;
+  }
+
+  await encoder.flush();
+  encoder.close();
+  muxer.finalize();
+  return { blob: new Blob([target.buffer], { type: "video/mp4" }), hasAudio };
+}
+
+// Fallback for phones without WebCodecs: play the clips one by one (stills held in real time) and
+// record the canvas with MediaRecorder, at 720 x 1280 like a single clip.
+async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborted, setWakeLock) {
+  const { built, canvas, g } = ctx;
+  if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
+
+  const video = document.createElement("video");
+  video.playsInline = true;
+  video.preload = "auto";
+  video.setAttribute("playsinline", "");
+  video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
+  document.body.appendChild(video);
+
+  let raf = 0;
+  let wakeLock = null;
+  let recorder = null;
+  let audioCtx = null;
+  let onVisibility = null;
+  const liveTracks = [];
+
+  try {
+    let audioTracks = [];
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        const node = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        node.connect(dest);
+        audioTracks = dest.stream.getAudioTracks();
+        if (audioTracks.length) video.muted = false;
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      }
+    } catch (e) {
+      audioTracks = [];
+    }
+
+    const canvasStream = canvas.captureStream(30);
+    liveTracks.push(...canvasStream.getVideoTracks(), ...audioTracks);
+    const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
+    const mimeType = pickMimeType();
+    const recOptions = { videoBitsPerSecond: ctx.size.bps, audioBitsPerSecond: 128000 };
+    if (mimeType) recOptions.mimeType = mimeType;
+    recorder = new MediaRecorder(combined, recOptions);
+    const chunks = [];
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((resolve, reject) => {
+      recorder.onstop = resolve;
+      recorder.onerror = (e) => reject((e && e.error) || new Error("Recording failed."));
+    });
+    recorder.start(1000);
+
+    const takeWakeLock = async () => {
+      try {
+        if (navigator.wakeLock && navigator.wakeLock.request) wakeLock = await navigator.wakeLock.request("screen");
+      } catch (e) {
+        wakeLock = null;
+      }
+    };
+    await takeWakeLock();
+    setWakeLock(wakeLock);
+
+    onVisibility = async () => {
+      if (document.hidden) {
+        try { video.pause(); } catch (e) { /* ignore */ }
+        try { if (recorder && recorder.state === "recording") recorder.pause(); } catch (e) { /* ignore */ }
+      } else {
+        try { if (recorder && recorder.state === "paused") recorder.resume(); } catch (e) { /* ignore */ }
+        try { await video.play(); } catch (e) { /* ignore */ }
+        takeWakeLock().then(() => setWakeLock(wakeLock));
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    for (let i = 0; i < built.length; i++) {
+      throwIfAborted();
+      const clip = built[i];
+      if (clip.kind === "video") {
+        video.src = clip.url;
+        await waitForEvent(video, ["loadeddata"], 10000, "This phone couldn't play a clip for the combined video.");
+        throwIfAborted();
+        try { video.currentTime = 0; } catch (e) { /* ignore */ }
+        try {
+          await video.play();
+        } catch (e) {
+          video.muted = true;
+          await video.play().catch(() => {});
+        }
+        await new Promise((resolve, reject) => {
+          let lastT = -1;
+          let lastAdvance = performance.now();
+          const tick = () => {
+            try {
+              throwIfAborted();
+              drawFrame(g, clip.staticCanvas, clip.L, video);
+              const local = Math.max(0, video.currentTime);
+              const now = performance.now();
+              if (local > lastT + 0.01) { lastT = local; lastAdvance = now; }
+              const t = clip.start + Math.min(local, clip.window);
+              onProgress(Math.min(99, Math.floor((t / total) * 100)), Math.min(t, total), total);
+              if (local >= clip.window - 0.04 || video.ended) return resolve();
+              if (!document.hidden && now - lastAdvance > 10000) throw new Error("Rendering stalled. Keep the app open while the video renders.");
+              raf = requestAnimationFrame(tick);
+            } catch (e) {
+              reject(e);
+            }
+          };
+          raf = requestAnimationFrame(tick);
+        });
+        video.pause();
+      } else {
+        drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
+        await new Promise((resolve, reject) => {
+          const start = performance.now();
+          const tick = () => {
+            try {
+              throwIfAborted();
+              drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
+              const elapsed = (performance.now() - start) / 1000;
+              const t = clip.start + Math.min(clip.window, elapsed);
+              onProgress(Math.min(99, Math.floor((t / total) * 100)), Math.min(t, total), total);
+              if (elapsed >= clip.window) return resolve();
+              raf = requestAnimationFrame(tick);
+            } catch (e) {
+              reject(e);
+            }
+          };
+          raf = requestAnimationFrame(tick);
+        });
+      }
+    }
+
+    try { if (recorder.requestData) recorder.requestData(); } catch (e) { /* ignore */ }
+    recorder.stop();
+    await stopped;
+    onProgress(100, total, total);
+
+    const type = (recorder.mimeType || mimeType || "video/webm").split(";")[0];
+    const blob = new Blob(chunks, { type });
+    if (!blob.size) throw new Error("The recording came out empty. Try again.");
+    return { blob, mimeType: type, ext: type.includes("mp4") ? ".mp4" : ".webm", seconds: Math.round(total), trimmed, hasAudio: audioTracks.length > 0 };
+  } finally {
+    cancelAnimationFrame(raf);
+    if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+    try { if (wakeLock) wakeLock.release(); } catch (e) { /* ignore */ }
+    setWakeLock(null);
+    try { if (recorder && recorder.state !== "inactive") recorder.stop(); } catch (e) { /* ignore */ }
+    liveTracks.forEach((t) => { try { t.stop(); } catch (e) { /* ignore */ } });
+    try { if (audioCtx) audioCtx.close(); } catch (e) { /* ignore */ }
+    try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) { /* ignore */ }
+    video.remove();
+  }
+}
+
+// items, in play order: [{ scene, kind: "video"|"image", blob (video only), imageSrc (still only),
+//   title, comment, emojiOnly, mood, episodeTag }]
+// opts: { theme = "scene", crop: "auto", maxSeconds = 180, onProgress(pct, seconds, totalSeconds), signal }
+// Each clip gets its own card text (title, episode, comment and mood) and its own bar crop. The card
+// frame and picture window stay in one place for the whole video, and the clips switch with hard cuts.
+export async function renderCombinedStoryVideo(items, opts = {}) {
+  const { theme = "scene", crop: cropMode = "auto", maxSeconds = 180, onProgress = () => {}, signal } = opts;
+  const throwIfAborted = () => { if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError"); };
+  const list = Array.isArray(items) ? items : [];
+  if (list.length < 2) throw new Error("Pick at least 2 clips to combine.");
+  throwIfAborted();
+
+  try {
+    await Promise.all([document.fonts.load("40px Bangers"), document.fonts.load("22px 'Space Mono'"), document.fonts.load("bold 22px 'Space Mono'")]);
+  } catch (e) { /* fonts unavailable */ }
+  const brandLogo = await loadBrandLogo().catch(() => null);
+
+  const live = []; // clips' hidden <video> elements + object URLs, removed at the end
+  let wakeLockRef = null;
+
+  try {
+    // ---- read every clip: length, crop, colours and card data ----
+    const prepared = [];
+    for (let i = 0; i < list.length; i++) {
+      throwIfAborted();
+      const it = list[i];
+      const sc = it.scene || {};
+      const kind = it.kind === "image" || !it.blob ? "image" : "video";
+      const title = it.title || "ToonVault";
+      const comment = it.comment || "";
+      const episodeTag = String(it.episodeTag || "").trim();
+      const mood = it.mood || null;
+      const emojiOnly = !!it.emojiOnly;
+      const thumbImg = sc.thumb ? await loadImage(sc.thumb) : null;
+      const dom = thumbImg ? dominantColor(thumbImg) : [255, 217, 59];
+      const base = { scene: sc, kind, blob: it.blob || null, title, comment, mood, episodeTag, emojiOnly, thumbImg, dom };
+
+      if (kind === "video") {
+        const url = URL.createObjectURL(it.blob);
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        video.setAttribute("playsinline", "");
+        video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
+        document.body.appendChild(video);
+        live.push({ video, url });
+        video.src = url;
+        await waitForEvent(video, ["loadeddata"], 10000, "This phone couldn't open a clip to frame it.");
+        throwIfAborted();
+        if (!video.videoWidth) throw new Error("This phone can't decode one of these video formats, so it can't frame it.");
+        const measured = await readDuration(video);
+        throwIfAborted();
+        const limit = measured || (typeof it.duration === "number" && it.duration > 0 ? it.duration : 0);
+        if (!limit) throw new Error(`Couldn't read the length of clip ${i + 1}.`);
+        let crop = { sx: 0, sy: 0, sw: video.videoWidth, sh: video.videoHeight };
+        if (cropMode !== "off") {
+          try {
+            crop = cropRect(video.videoWidth, video.videoHeight, await detectVideoBars(video, 0, limit), cropMode);
+          } catch (e) { /* keep the full picture */ }
+          throwIfAborted();
+        }
+        const d = {
+          title, comment, emojiOnly, mood, episodeTag, logo: brandLogo, theme, dom,
+          img: thumbImg, isVideo: true, duration: Math.round(limit),
+        };
+        prepared.push({ ...base, video, url, crop, rawDuration: limit, window: limit, d });
+      } else {
+        const img = await loadImage(it.imageSrc || sc.thumb);
+        if (!img) throw new Error(`Couldn't open the screenshot for item ${i + 1} to show it as a still frame.`);
+        let crop = { sx: 0, sy: 0, sw: imgW(img), sh: imgH(img) };
+        if (cropMode !== "off") {
+          try {
+            crop = cropRect(imgW(img), imgH(img), detectBars(img, imgW(img), imgH(img)), cropMode);
+          } catch (e) { /* keep the full picture */ }
+        }
+        const d = {
+          title, comment, emojiOnly, mood, episodeTag, logo: brandLogo, theme, dom,
+          img, isVideo: false, duration: 0,
+        };
+        prepared.push({ ...base, img, video: null, url: null, crop, rawDuration: STILL_SECONDS, window: STILL_SECONDS, d });
+      }
+    }
+
+    // ---- cap the total at maxSeconds (the plan blocks this in the UI; this is the safety net) ----
+    let used = 0;
+    const clips = [];
+    for (const c of prepared) {
+      const remain = maxSeconds - used;
+      if (remain < 0.5) break;
+      const win = Math.min(c.window, remain);
+      if (win < 0.5) continue;
+      clips.push({ ...c, window: win });
+      used += win;
+    }
+    if (clips.length < 2) throw new Error("The combined video can't be longer than 3 minutes. Pick shorter clips.");
+    let cursor = 0;
+    for (const c of clips) {
+      c.start = cursor;
+      cursor += c.window;
+      c.end = cursor;
+    }
+    const total = cursor;
+    const trimmed = clips.length !== prepared.length || clips.some((c, i) => c.window < prepared[i].rawDuration - 0.01);
+
+    // ---- one shared card layout, one still card per clip ----
+    const scratch = document.createElement("canvas").getContext("2d");
+    const shared = layoutCardShared(scratch, clips.map((c) => ({ aspect: c.crop.sw / c.crop.sh, d: c.d })));
+    clips.forEach((c, i) => { c.baseL = shared[i]; });
+    const build = (size) => {
+      const k = size.w / 720;
+      const built = clips.map((c) => {
+        const staticCanvas = document.createElement("canvas");
+        staticCanvas.width = size.w;
+        staticCanvas.height = size.h;
+        const sg = staticCanvas.getContext("2d");
+        sg.setTransform(k, 0, 0, k, 0, 0);
+        const L = { ...c.baseL, scale: k, crop: c.crop };
+        drawCardStatic(sg, L, c.d);
+        return { ...c, staticCanvas, L };
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = size.w;
+      canvas.height = size.h;
+      const g = canvas.getContext("2d");
+      g.setTransform(k, 0, 0, k, 0, 0);
+      return { size, built, canvas, g };
+    };
+
+    const sizes = await pickSizes();
+    let ctx = build(sizes[0]);
+    let wc = await renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted).catch((e) => {
+      if (e && e.name === "AbortError") throw e;
+      return null;
+    });
+    if (!(wc && wc.blob && wc.blob.size > 1000) && sizes.length > 1) {
+      // the sharp 1080 export didn't work on this phone: try the lighter 720 one
+      throwIfAborted();
+      ctx = build(SIZE_720);
+      wc = await renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted).catch((e) => {
+        if (e && e.name === "AbortError") throw e;
+        return null;
+      });
+    }
+    if (wc && wc.blob && wc.blob.size > 1000) {
+      onProgress(100, total, total);
+      return { blob: wc.blob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(total), trimmed, hasAudio: wc.hasAudio };
+    }
+
+    // ---- fallback: play each clip in order and record the canvas (720, same as a single clip) ----
+    if (ctx.size.w !== SIZE_720.w) ctx = build(SIZE_720);
+    return await recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborted, (v) => { wakeLockRef = v; });
+  } finally {
+    try { if (wakeLockRef) wakeLockRef.release(); } catch (e) { /* ignore */ }
+    for (const { video, url } of live) {
+      try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) { /* ignore */ }
+      try { video.remove(); } catch (e) { /* ignore */ }
+      try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+    }
   }
 }

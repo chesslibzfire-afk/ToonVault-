@@ -5,7 +5,8 @@ import { searchTV, posterUrl, tmdbFetch } from "./tmdb";
 import { SCENE_MOODS as MOODS, loadCustomMoods, saveCustomMoods, moodOnScene } from "./vaultData";
 import { saveClipBlob, getClipBlob, deleteClipBlob } from "./videoStore";
 import { shareFile, drawStoryCard } from "./shareTools2";
-import { renderFramedStoryVideo } from "./storyVideo2";
+import { renderFramedStoryVideo, renderCombinedStoryVideo } from "./storyVideo2";
+import { planCombine, isEmojiOnlyNote, moveItem, COMBINE_MAX, COMBINE_MAX_SECONDS, STILL_SECONDS } from "./clipCombine";
 import { APP_NAME, loadBrandLogo, drawBrandLogo } from "./brand";
 import { MAX_COMMENT } from "./cardLayout";
 import { useBackLayer } from "./backNav";
@@ -2393,16 +2394,18 @@ function MoodPicker({ scenes, active, onPick, onClear, onNew, onClose, hideCount
   );
 }
 
-function SceneCard({ scene, show, label, onOpen }) {
+function SceneCard({ scene, show, label, onOpen, selecting = false, selected = false, onToggle }) {
   const mood = moodOnScene(scene);
   const vid = isVideoScene(scene);
   const chip = { position: "absolute", fontFamily: F.mono, fontWeight: 700, lineHeight: 1.2, background: "#111111", color: "#ffffff", border: "2px solid #000000", borderRadius: 2 };
+  const dimmed = selecting && scene.combined;
   return (
     <button
       className="sv-btn"
-      onClick={onOpen}
-      aria-label={`Open scene${show ? ` from ${show.name}` : ""}`}
-      style={{ display: "flex", flexDirection: "column", padding: 0, border: nbBorder, borderRadius: 0, background: NB.ink, boxShadow: nbShadow(3), cursor: "pointer", textAlign: "left", color: NB.onYellow, minWidth: 0 }}
+      onClick={selecting ? onToggle : onOpen}
+      aria-label={selecting ? `${selected ? "Unselect" : "Select"} ${scene.name || "clip"}${scene.combined ? " (already combined)" : ""}` : `Open scene${show ? ` from ${show.name}` : ""}`}
+      aria-pressed={selecting ? selected : undefined}
+      style={{ display: "flex", flexDirection: "column", padding: 0, border: nbBorder, borderRadius: 0, background: NB.ink, boxShadow: selected ? `0 0 0 4px #FFD400, ${nbShadow(3)}` : nbShadow(3), cursor: "pointer", textAlign: "left", color: NB.onYellow, minWidth: 0, opacity: dimmed ? 0.55 : 1 }}
     >
       <div style={{ position: "relative", aspectRatio: "4 / 3", background: NB.dark, overflow: "hidden" }}>
         {scene.thumb ? (
@@ -2410,8 +2413,12 @@ function SceneCard({ scene, show, label, onOpen }) {
         ) : (
           <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: F.display, fontSize: 22, color: "#ffffff" }}>{vid ? "CLIP" : "SHOT"}</div>
         )}
-        {scene.episode && <span style={{ ...chip, left: 6, top: 6, fontSize: 10, padding: "1px 6px", maxWidth: "75%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scene.episode}</span>}
+        {scene.episode && <span style={{ ...chip, left: 6, top: 6, fontSize: 10, padding: "1px 6px", maxWidth: selecting ? "55%" : "75%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scene.episode}</span>}
         {vid && <span style={{ ...chip, left: 6, bottom: 6, fontSize: 10, padding: "2px 6px", whiteSpace: "nowrap" }}>▶ CLIP{scene.duration ? ` ${fmtDuration(scene.duration)}` : ""}</span>}
+        {scene.combined && !selecting && <span style={{ ...chip, right: 6, top: 6, fontSize: 9, padding: "1px 5px", whiteSpace: "nowrap" }}>COMBINED</span>}
+        {selecting && (
+          <span style={{ position: "absolute", right: 6, top: 6, width: 26, height: 26, display: "flex", alignItems: "center", justifyContent: "center", background: selected ? NB.yellow : scene.combined ? "rgba(0,0,0,0.35)" : "rgba(0,0,0,0.6)", color: selected ? NB.onYellow : "#ffffff", border: "2px solid #000000", boxShadow: "2px 2px 0 #000000", fontFamily: F.mono, fontWeight: 700, fontSize: 15, lineHeight: 1 }}>{selected ? "✓" : scene.combined ? "–" : ""}</span>
+        )}
         {(mood || scene.note) && (
           <span style={{ position: "absolute", right: 6, bottom: 6, display: "flex", gap: 4 }}>
             {scene.note && <span style={{ width: 24, height: 24, background: "#111111", border: "2px solid #000000", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, lineHeight: 1 }}>💬</span>}
@@ -2508,6 +2515,268 @@ function ShowBanner({ title, sub, count, onBack, onRemove }) {
 }
 
 
+/* ============================ Combine clips ============================ */
+
+const combineMiniBtn = {
+  width: 34,
+  height: 30,
+  padding: 0,
+  border: nbBorder,
+  borderRadius: 2,
+  background: NB.paper,
+  color: NB.ink,
+  boxShadow: nbShadow(2),
+  fontFamily: F.mono,
+  fontWeight: 700,
+  fontSize: 14,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+};
+
+// Order list for the selected clips: shows what each clip's card will say and lets the user reorder.
+function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onStart }) {
+  const canStart = plan.ok && entries.length >= 2;
+  return (
+    <Sheet title="COMBINE CLIPS" onClose={onClose} z={930}>
+      <div style={{ fontFamily: F.mono, fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
+        They play in this order with a hard cut. Each clip keeps its own card text: title, episode, comment and mood.
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {entries.map((e, i) => {
+          const sc = e.scene;
+          const mood = moodOnScene(sc);
+          const vid = e.kind === "video";
+          return (
+            <div key={sc.id} style={{ display: "flex", gap: 8, alignItems: "stretch", border: nbBorder, background: "#fff", boxShadow: nbShadow(2), padding: 8 }}>
+              <div style={{ position: "relative", width: 84, flex: "0 0 auto", aspectRatio: "4 / 3", background: NB.dark, border: nbBorder, overflow: "hidden", alignSelf: "flex-start" }}>
+                {sc.thumb ? (
+                  <img src={sc.thumb} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                ) : (
+                  <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontFamily: F.display, fontSize: 16 }}>{vid ? "CLIP" : "SHOT"}</div>
+                )}
+                <span style={{ position: "absolute", left: 2, top: 2, background: NB.yellow, color: NB.onYellow, fontFamily: F.mono, fontWeight: 700, fontSize: 10, padding: "1px 5px", border: "2px solid #000000" }}>{i + 1}</span>
+              </div>
+              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                <div style={{ fontFamily: F.display, fontSize: 15, lineHeight: 1.1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.name || (vid ? "Clip" : "Screenshot")}</div>
+                <div style={{ fontFamily: F.mono, fontSize: 10, fontWeight: 700 }}>
+                  {vid ? "▶" : "🖼️"} {e.dur === "measuring" || e.dur == null ? "reading length…" : e.dur === "missing" ? "file missing" : fmtDuration(e.dur) || `${Math.round(e.dur)}s`}
+                </div>
+                <div style={{ fontFamily: F.mono, fontSize: 10, lineHeight: 1.35 }}>
+                  <span style={{ background: "#FFD400", padding: "0 4px", border: "1px solid #000000", fontWeight: 700 }}>{showTitle || "TOONVAULT"}</span>
+                  {sc.episode ? <span style={{ marginLeft: 5 }}>· {sc.episode}</span> : null}
+                </div>
+                <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.35, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+                  {mood ? <>{mood.icon} {mood.label || ""} </> : null}
+                  {sc.note ? <>💬 {sc.note}</> : !mood ? <span style={{ opacity: 0.55 }}>No comment or mood</span> : null}
+                </div>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: "0 0 auto" }}>
+                <button className="sv-btn" aria-label="Move up" disabled={i === 0} onClick={() => onMove(i, i - 1)} style={{ ...combineMiniBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
+                <button className="sv-btn" aria-label="Move down" disabled={i === entries.length - 1} onClick={() => onMove(i, i + 1)} style={{ ...combineMiniBtn, opacity: i === entries.length - 1 ? 0.4 : 1 }}>↓</button>
+                <button className="sv-btn" aria-label="Remove from combine" onClick={() => onRemove(sc.id)} style={combineMiniBtn}>✕</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ marginTop: 12, fontFamily: F.mono, fontSize: 12, lineHeight: 1.5 }}>
+        {plan.total > 0 && <div>Total length: <b>{fmtDuration(Math.round(plan.total)) || `${Math.round(plan.total)}s`}</b> (limit {fmtDuration(COMBINE_MAX_SECONDS)})</div>}
+        {!plan.ok && plan.errors.map((er, i) => <div key={i} style={{ color: "#C62828", marginTop: 4 }}>⚠ {er}</div>)}
+        <div style={{ opacity: 0.7, marginTop: 4 }}>Screenshots stay on screen for {STILL_SECONDS} seconds. Rendering takes about as long as the combined video. Keep this screen open.</div>
+      </div>
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 14 }}>
+        <button className="sv-btn" onClick={onClose} style={btn()}>CANCEL</button>
+        <button className="sv-btn" onClick={onStart} disabled={!canStart} style={{ ...btn(C.yellow), opacity: canStart ? 1 : 0.45 }}>🎬 COMBINE</button>
+      </div>
+    </Sheet>
+  );
+}
+
+// Full-screen render: builds the combined card video, then lets the user share it or save it to the Vault.
+function CombineRender({ plan, entries, showLookup, theme, onClose, onSave }) {
+  const [phase, setPhase] = useState("preparing"); // preparing | rendering | done | error
+  const [pct, setPct] = useState(0);
+  const [info, setInfo] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [result, setResult] = useState(null); // { blob, url, seconds, ext, mimeType, trimmed, hasAudio }
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const aliveRef = useRef(true);
+  const abortRef = useRef(null);
+  const resultUrlRef = useRef(null);
+
+  const close = () => { if (abortRef.current) abortRef.current.abort(); onClose(); };
+  useBackLayer(true, close);
+
+  useEffect(() => {
+    // Each effect run starts its own render. A quick cancel (or React's dev double-mount) aborts the
+    // old run and the new one starts clean, so the screen never gets stuck on "getting clips ready".
+    let cancelled = false;
+    const ac = new AbortController();
+    abortRef.current = ac;
+    aliveRef.current = true;
+    const ok = () => !cancelled && !ac.signal.aborted && aliveRef.current;
+    (async () => {
+      try {
+        setPhase("preparing");
+        setPct(0);
+        setInfo(null);
+        setMsg("");
+        const items = [];
+        for (const seg of plan.segments) {
+          const sc = (entries.find((e) => e.scene.id === seg.id) || {}).scene;
+          if (!sc) throw new Error("A selected clip is no longer in the Vault.");
+          const sh = sc.showId ? showLookup(sc.showId) : null;
+          let blob = null;
+          if (seg.kind === "video") {
+            blob = await getClipBlob(sc.id);
+            if (!blob) throw new Error(`"${sc.name || "A clip"}" has no video file on this phone any more.`);
+          }
+          if (!ok()) return;
+          items.push({
+            scene: sc,
+            kind: seg.kind,
+            blob,
+            imageSrc: sc.thumb,
+            duration: seg.duration,
+            title: sh ? sh.name : "ToonVault",
+            comment: sc.note || "",
+            emojiOnly: isEmojiOnlyNote(sc.note),
+            mood: moodOnScene(sc) || null,
+            episodeTag: (sc.episode || "").trim(),
+          });
+        }
+        if (!ok()) return;
+        setPhase("rendering");
+        const res = await renderCombinedStoryVideo(items, {
+          theme,
+          crop: "auto",
+          onProgress: (p, t, total) => {
+            if (!ok()) return;
+            setPct(p);
+            if (total) setInfo({ t, total });
+          },
+          signal: ac.signal,
+        });
+        if (!ok()) return;
+        if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+        const url = URL.createObjectURL(res.blob);
+        resultUrlRef.current = url;
+        setResult({ ...res, url });
+        setPhase("done");
+      } catch (e) {
+        if (!ok() || (e && e.name === "AbortError")) return;
+        setMsg(e && e.message ? e.message : "Couldn't combine these clips.");
+        setPhase("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+      aliveRef.current = false;
+      if (resultUrlRef.current) {
+        URL.revokeObjectURL(resultUrlRef.current);
+        resultUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const share = async () => {
+    if (!result) return;
+    setSharing(true);
+    setMsg("");
+    try {
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+      const file = new File([result.blob], `toonvault-combined-${stamp}${result.ext || ".mp4"}`, { type: result.mimeType || "video/mp4" });
+      const r = await shareFile(file, { title: "ToonVault", text: "ToonVault " });
+      if (!aliveRef.current) return;
+      setMsg(r === "downloaded" ? "Saved the video to your downloads: this phone couldn't open the share sheet from the app." : "");
+    } catch (e) {
+      if (aliveRef.current) setMsg("Couldn't share the video. Try again.");
+    }
+    if (aliveRef.current) setSharing(false);
+  };
+
+  const save = async () => {
+    if (!result || saved) return;
+    setSaving(true);
+    setMsg("");
+    const ok = await onSave(result);
+    if (!aliveRef.current) return;
+    setSaving(false);
+    if (ok) {
+      setSaved(true);
+      setMsg("Saved to your Vault as a new clip.");
+    } else {
+      setMsg("Couldn't save the clip. Phone storage may be full.");
+    }
+  };
+
+  const rendering = phase === "preparing" || phase === "rendering";
+
+  return createPortal(
+    <div style={{ position: "fixed", inset: 0, zIndex: 945, background: "#0d0d10", color: "#FAF9F5", display: "flex", flexDirection: "column", paddingTop: "env(safe-area-inset-top, 0px)", boxSizing: "border-box" }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 14px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
+        <div style={{ width: "min(420px, 100%)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ fontFamily: F.display, fontSize: 22, letterSpacing: 0.5 }}>COMBINE CLIPS</div>
+          <button className="sv-btn" onClick={close} aria-label="Close" style={{ ...btn(C.yellow), width: 40, height: 40, padding: 0, fontSize: 18, lineHeight: 1 }}>✕</button>
+        </div>
+
+        <div style={{ height: "min(46vh, 430px)", flex: "0 0 auto", aspectRatio: "9 / 16", maxWidth: "100%", border: "3px solid #FFD400", boxShadow: "4px 4px 0 #000000", background: "#0a0a0c", overflow: "hidden" }}>
+          {phase === "done" && result ? (
+            <video src={result.url} autoPlay muted loop playsInline controls style={{ width: "100%", height: "100%", display: "block", objectFit: "contain", background: "#000" }} />
+          ) : phase === "error" ? (
+            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, boxSizing: "border-box", textAlign: "center", fontFamily: F.mono, fontSize: 13 }}>{msg || "Couldn't combine these clips."}</div>
+          ) : (
+            <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, padding: 16, boxSizing: "border-box", textAlign: "center" }}>
+              <div style={{ fontFamily: F.display, fontSize: 24, letterSpacing: 0.5 }}>{phase === "preparing" ? "GETTING CLIPS READY…" : `COMBINING… ${pct}%`}</div>
+              <div style={{ width: "100%", height: 16, border: "3px solid #000000", background: "#1d1d22" }}>
+                <div style={{ width: `${Math.max(pct, 2)}%`, height: "100%", background: "#FFD400", transition: "width 0.2s linear" }} />
+              </div>
+              <div style={{ fontFamily: F.mono, fontSize: 11, opacity: 0.8, lineHeight: 1.5 }}>
+                {info ? `${fmtDuration(info.t) || "0:00"} / ${fmtDuration(info.total)} · ` : ""}Keep this screen open until it finishes.
+              </div>
+            </div>
+          )}
+        </div>
+
+        {phase === "done" && result && (
+          <div style={{ width: "min(420px, 100%)", fontFamily: F.mono, fontSize: 11, opacity: 0.8, textAlign: "center", lineHeight: 1.5 }}>
+            {fmtDuration(result.seconds) || `${result.seconds}s`} · {plan.segments.length} clips · hard cuts · 1080 × 1920 when your phone allows it
+            {result.trimmed ? " · the end was trimmed to fit 3 minutes" : ""}
+            {result.ext === ".webm" ? " · recorded as WebM; some apps may not accept it" : ""}
+          </div>
+        )}
+      </div>
+
+      <div style={{ flex: "0 0 auto", borderTop: "4px solid #000000", background: "#141418", padding: "10px 14px calc(12px + env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+        {msg && <div style={{ fontFamily: F.mono, fontSize: 12, textAlign: "center", maxWidth: 420 }}>{msg}</div>}
+        {rendering ? (
+          <button className="sv-btn" onClick={close} style={btn()}>CANCEL RENDER</button>
+        ) : phase === "error" ? (
+          <div style={{ width: "min(420px, 100%)", display: "flex", gap: 10 }}>
+            <button className="sv-btn" onClick={close} style={{ ...btn(C.yellow), flex: 1 }}>CLOSE</button>
+          </div>
+        ) : (
+          <>
+            <div style={{ width: "min(420px, 100%)", display: "flex", gap: 10 }}>
+              <ShareAction icon="🚀" label={sharing ? "Sharing…" : "Share video"} primary disabled={!!sharing || !!saving} onClick={share} />
+              <ShareAction icon={saved ? "✓" : "💾"} label={saved ? "Saved" : saving ? "Saving…" : "Save to Vault"} disabled={saved || saving || !!sharing} onClick={save} />
+              <ShareAction icon="✕" label="Close" onClick={close} />
+            </div>
+            <div style={{ fontFamily: F.mono, fontSize: 10, opacity: 0.7, textAlign: "center", maxWidth: 420, lineHeight: 1.5 }}>
+              Saving adds the combined video to this show folder as a new clip.
+            </div>
+          </>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurst }) {
   const [ready, setReady] = useState(false);
   const [shows, setShows] = useState([]);
@@ -2548,6 +2817,14 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const [shareFor, setShareFor] = useState(null);
   const [burst, setBurst] = useState(null);
   const fileRef = useRef(null);
+
+  // ---- combine clips (Select mode inside a show folder) ----
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState([]); // scene ids in play order (the order they were tapped)
+  const [durations, setDurations] = useState({}); // scene id -> seconds | "measuring" | "missing"
+  const durRef = useRef({});
+  const [combineStage, setCombineStage] = useState(null); // null | "sheet" | "render"
+  const [combineTheme, setCombineTheme] = useState("scene");
 
   // refs mirror state so async flows never read stale data
   const showsRef = useRef([]);
@@ -2871,6 +3148,120 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     await store.set(K_INDEX, JSON.stringify(next.map((s) => s.id)));
   };
 
+  // ---- combine clips: pick 2-8 items, read their lengths, plan the order ----
+  const resetSelect = () => {
+    setSelecting(false);
+    setSelected([]);
+  };
+  const toggleSelect = (sc) => {
+    if (sc.combined) {
+      setNotice("Combined clips can't be combined again. Pick the original clips.");
+      return;
+    }
+    if (selected.includes(sc.id)) {
+      setSelected(selected.filter((id) => id !== sc.id));
+      setNotice("");
+      return;
+    }
+    if (selected.length >= COMBINE_MAX) {
+      setNotice(`You can combine up to ${COMBINE_MAX} clips at a time.`);
+      return;
+    }
+    setSelected([...selected, sc.id]);
+    setNotice("");
+  };
+  useEffect(() => {
+    if (!selecting) return undefined;
+    let alive = true;
+    (async () => {
+      for (const id of selected) {
+        if (id in durRef.current) continue;
+        const sc = scenesRef.current.find((x) => x.id === id);
+        if (!sc) continue;
+        durRef.current[id] = "measuring";
+        setDurations({ ...durRef.current });
+        let d;
+        if (isVideoScene(sc)) {
+          const b = await getClipBlob(id);
+          if (!b) d = "missing";
+          else {
+            d = await measureBlobDuration(b);
+            if (!d) d = typeof sc.duration === "number" && sc.duration > 0 ? sc.duration : "missing";
+          }
+        } else {
+          d = STILL_SECONDS;
+        }
+        if (!alive) return;
+        durRef.current[id] = d;
+        setDurations({ ...durRef.current });
+      }
+    })();
+    return () => { alive = false; };
+  }, [selecting, selected]);
+  const combineEntries = useMemo(
+    () =>
+      selected
+        .map((id) => {
+          const sc = scenes.find((x) => x.id === id);
+          if (!sc) return null;
+          const kind = isVideoScene(sc) ? "video" : "image";
+          return { scene: sc, kind, dur: durations[id] !== undefined ? durations[id] : kind === "image" ? STILL_SECONDS : null };
+        })
+        .filter(Boolean),
+    [selected, scenes, durations]
+  );
+  const combinePlan = useMemo(
+    () => planCombine(combineEntries.map((e) => ({ id: e.scene.id, kind: e.kind, duration: e.dur }))),
+    [combineEntries]
+  );
+  const startCombine = async () => {
+    if (!combinePlan.ok) return;
+    try {
+      const t = await store.get("sv:theme2");
+      setCombineTheme(t && SHARE_THEMES.some((x) => x.id === t) ? t : "scene");
+    } catch (e) {
+      setCombineTheme("scene");
+    }
+    setCombineStage("render");
+  };
+  // Saves the rendered video into the current show folder as a new Vault clip.
+  const saveCombinedClip = async (res) => {
+    const first = combineEntries[0] ? combineEntries[0].scene : null;
+    const folder = filter !== "all" && filter !== "none" ? filter : null;
+    const id = uid();
+    if (!(await saveClipBlob(id, res.blob))) return false;
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const sc = {
+      id,
+      showId: folder,
+      kind: "video",
+      mediaType: "video",
+      name: `combined-${stamp}${res.ext || ".mp4"}`,
+      ts: Date.now(),
+      thumb: first ? first.thumb : null,
+      hist: null,
+      duration: Math.round(res.seconds || 0),
+      placeholder: false,
+      hasClip: true,
+      mood: null,
+      combined: true,
+    };
+    const ok = await store.set(K_SCENE + id, JSON.stringify(sc));
+    if (!ok) {
+      await deleteClipBlob(id);
+      return false;
+    }
+    const next = [sc, ...scenesRef.current];
+    const okIdx = await store.set(K_INDEX, JSON.stringify(next.map((s) => s.id)));
+    if (!okIdx) {
+      await store.del(K_SCENE + id);
+      await deleteClipBlob(id);
+      return false;
+    }
+    commitScenes(next);
+    return true;
+  };
+
   // ---- derived ----
   const sessions = useMemo(() => clusterSessions(pending), [pending]);
   const predictions = useMemo(
@@ -2961,7 +3352,12 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     if (ready && filter !== "all" && !inShow) setFilter("all");
   }, [ready, filter, inShow]);
   useBackLayer(inShow, () => setFilter("all"));
+  useBackLayer(selecting, resetSelect); // back leaves Select mode first
+  useEffect(() => {
+    if (!inShow) { setSelecting(false); setSelected([]); }
+  }, [inShow]);
   const openFolder = (id) => {
+    resetSelect();
     setFilter(id);
     setMediaFilter("all");
     setMoodFilter(null);
@@ -3077,17 +3473,42 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           onRemove={bannerShow ? () => removeShow(bannerShow.id) : null}
         />
       )}
-      {inShow && bannerShow && (
-        <button
-          className="sv-btn"
-          disabled={!!busy}
-          onClick={() => showFileRef.current && showFileRef.current.click()}
-          aria-label={`Upload screenshots and clips straight into ${bannerShow.name}`}
-          style={{ width: "100%", minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "0 0 12px", padding: "6px 12px", border: nbBorder, borderRadius: 2, background: NB.yellow, color: NB.onYellow, boxShadow: nbShadow(3), fontFamily: F.display, fontSize: 16, letterSpacing: 0.3, textTransform: "uppercase", cursor: "pointer", opacity: busy ? 0.75 : 1 }}
-        >
-          <span style={{ fontSize: 20, lineHeight: 1 }}>{busy ? "⏳" : "📥"}</span>
-          <span style={{ overflowWrap: "anywhere" }}>{busy ? `Saving ${Math.min(busy.done + 1, busy.total)} of ${busy.total}…` : `Upload to ${bannerShow.name}`}</span>
-        </button>
+      {inShow && (
+        <div style={{ display: "flex", gap: 10, alignItems: "stretch", margin: "0 0 12px" }}>
+          {bannerShow && (
+            <button
+              className="sv-btn"
+              disabled={!!busy || selecting}
+              onClick={() => showFileRef.current && showFileRef.current.click()}
+              aria-label={`Upload screenshots and clips straight into ${bannerShow.name}`}
+              style={{ flex: 2, minWidth: 0, minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, padding: "6px 12px", border: nbBorder, borderRadius: 2, background: NB.yellow, color: NB.onYellow, boxShadow: nbShadow(3), fontFamily: F.display, fontSize: 16, letterSpacing: 0.3, textTransform: "uppercase", cursor: "pointer", opacity: busy || selecting ? 0.6 : 1 }}
+            >
+              <span style={{ fontSize: 20, lineHeight: 1 }}>{busy ? "⏳" : "📥"}</span>
+              <span style={{ overflowWrap: "anywhere" }}>{busy ? `Saving ${Math.min(busy.done + 1, busy.total)} of ${busy.total}…` : `Upload to ${bannerShow.name}`}</span>
+            </button>
+          )}
+          <button
+            className="sv-btn"
+            onClick={() => {
+              if (selecting) { resetSelect(); return; }
+              durRef.current = {};
+              setDurations({});
+              setSelected([]);
+              setNotice("");
+              setSelecting(true);
+            }}
+            aria-pressed={selecting}
+            aria-label={selecting ? "Stop selecting clips" : "Select clips to combine"}
+            style={{ flex: bannerShow ? "0 0 auto" : 1, minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "6px 14px", border: nbBorder, borderRadius: 2, background: selecting ? NB.dark : NB.paper, color: selecting ? "#ffffff" : NB.ink, boxShadow: nbShadow(3), fontFamily: F.display, fontSize: 16, letterSpacing: 0.3, cursor: "pointer", whiteSpace: "nowrap" }}
+          >
+            ✂️ {selecting ? "DONE" : "SELECT"}
+          </button>
+        </div>
+      )}
+      {inShow && selecting && (
+        <div style={{ fontFamily: F.mono, fontSize: 11, lineHeight: 1.5, margin: "0 0 10px", padding: "8px 10px", border: nbBorder, background: NB.dark, color: "#ffffff" }}>
+          Tap 2 to {COMBINE_MAX} clips or screenshots. They combine in the order you tap them. Each clip keeps its own card text: title, episode, comment and mood.
+        </div>
       )}
 
       {notice && !busy && (
@@ -3121,8 +3542,8 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
       ) : (
         inShow ? (
         <>
-          <SegmentedTabs value={mediaFilter} onChange={setMediaFilter} />
-          <MoodStrip scenes={visible} active={moodFilter} onPick={(id) => setMoodFilter((p) => (p === id ? null : id))} onOpenPicker={() => setMoodPickerOpen(true)} />
+          {!selecting && <SegmentedTabs value={mediaFilter} onChange={setMediaFilter} />}
+          {!selecting && <MoodStrip scenes={visible} active={moodFilter} onPick={(id) => setMoodFilter((p) => (p === id ? null : id))} onOpenPicker={() => setMoodPickerOpen(true)} />}
           {visible.length === 0 ? (
             <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>
               {mediaFilter !== "all"
@@ -3134,7 +3555,16 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           ) : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, paddingBottom: 96 }}>
               {shownCards.map((sc) => (
-                <SceneCard key={sc.id} scene={sc} show={showById(sc.showId)} label={epLabel(sc, showById(sc.showId))} onOpen={() => openViewer(sc)} />
+                <SceneCard
+                  key={sc.id}
+                  scene={sc}
+                  show={showById(sc.showId)}
+                  label={epLabel(sc, showById(sc.showId))}
+                  onOpen={() => openViewer(sc)}
+                  selecting={selecting}
+                  selected={selected.includes(sc.id)}
+                  onToggle={() => toggleSelect(sc)}
+                />
               ))}
             </div>
           )}
@@ -3255,6 +3685,44 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           onMood={(m) => setMood(scenes.find((x) => x.id === shareFor.id) || shareFor, m)}
           onNote={(t) => setNote(scenes.find((x) => x.id === shareFor.id) || shareFor, t)}
           onAddMood={() => openMoodEditor(scenes.find((x) => x.id === shareFor.id) || shareFor)}
+        />
+      )}
+
+      {selecting && inShow && (
+        <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 820, padding: "10px 14px calc(12px + env(safe-area-inset-bottom, 0px))", background: NB.dark, borderTop: "4px solid #000000", display: "flex", justifyContent: "center", boxSizing: "border-box" }}>
+          <div style={{ width: "min(520px, 100%)", display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ flex: 1, minWidth: 0, color: "#ffffff", fontFamily: F.mono }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>
+                {selected.length} selected{combinePlan.total > 0 ? ` · ${fmtDuration(Math.round(combinePlan.total)) || `${Math.round(combinePlan.total)}s`}` : ""}
+              </div>
+              <div style={{ fontSize: 10, opacity: 0.85, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {!combinePlan.ok ? combinePlan.errors[0] : `Limit ${fmtDuration(COMBINE_MAX_SECONDS)} per combined video.`}
+              </div>
+            </div>
+            <button className="sv-btn" onClick={resetSelect} style={{ ...btn(), fontSize: 15, flex: "0 0 auto" }}>CANCEL</button>
+            <button className="sv-btn" onClick={() => setCombineStage("sheet")} disabled={!combinePlan.ok} style={{ ...btn(C.yellow), fontSize: 15, flex: "0 0 auto", opacity: combinePlan.ok ? 1 : 0.45 }}>COMBINE</button>
+          </div>
+        </div>
+      )}
+      {combineStage === "sheet" && (
+        <CombineSheet
+          entries={combineEntries}
+          showTitle={(() => { const s = combineEntries[0] && combineEntries[0].scene.showId ? showById(combineEntries[0].scene.showId) : null; return s ? s.name : "ToonVault"; })()}
+          plan={combinePlan}
+          onClose={() => setCombineStage(null)}
+          onMove={(from, to) => setSelected(moveItem(selected, from, to))}
+          onRemove={(id) => setSelected(selected.filter((x) => x !== id))}
+          onStart={startCombine}
+        />
+      )}
+      {combineStage === "render" && (
+        <CombineRender
+          plan={combinePlan}
+          entries={combineEntries}
+          showLookup={showById}
+          theme={combineTheme}
+          onClose={() => { setCombineStage(null); resetSelect(); }}
+          onSave={saveCombinedClip}
         />
       )}
 
