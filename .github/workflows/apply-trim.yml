@@ -15,7 +15,7 @@ jobs:
       - name: apply patch
         run: |
           set -euo pipefail
-          cat .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64 .github/tp4.b64 | tr -d 'x\n' | base64 -d | gunzip > /tmp/trim.patch
+          for f in .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64 .github/tp4.b64; do sed 's/^x//' "$f"; echo; done | base64 -d | gunzip > /tmp/trim.patch
           sha256sum /tmp/trim.patch
           echo "ea78594db9f980ce7e244e6f3f91704c44653d9232196a071f1dc5a0790a2298  /tmp/trim.patch" | sha256sum -c -
           git apply --whitespace=nowarn /tmp/trim.patch
