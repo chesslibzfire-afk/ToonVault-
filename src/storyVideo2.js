@@ -1,4 +1,5 @@
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
+import { Input, MP4, WEBM, BlobSource, CanvasSink } from "mediabunny";
 import { loadBrandLogo } from "./brand";
 import { layoutCard, layoutCardShared, drawCardStatic, drawCardImage, drawMediaOverlay } from "./cardLayout";
 import { detectVideoBars, detectBars, cropRect } from "./autoCrop";
@@ -111,21 +112,61 @@ function pickMimeType() {
 /* ------------------------------ card layout lives in cardLayout.js ------------------------------ */
 
 function drawFrame(g, staticCanvas, L, video) {
+  drawFrameSrc(g, staticCanvas, L, video, video.videoWidth, video.videoHeight);
+}
+
+// Draws one picture of the clip (a <video> element or a decoded frame canvas) inside the card frame.
+function drawFrameSrc(g, staticCanvas, L, src, vw, vh) {
   const k = L.scale || 1;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.drawImage(staticCanvas, 0, 0);
   g.setTransform(k, 0, 0, k, 0, 0);
   g.imageSmoothingEnabled = true;
   g.imageSmoothingQuality = "high";
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
   if (!vw || !vh) return;
   const c = L.crop || { sx: 0, sy: 0, sw: vw, sh: vh }; // the part of the video to show (black bars already cut off)
   const s = Math.max(L.mediaW / c.sw, L.mediaH / c.sh);
   const sw = L.mediaW / s;
   const sh = L.mediaH / s;
-  g.drawImage(video, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+  g.drawImage(src, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, L.mediaX, L.mediaY, L.mediaW, L.mediaH);
   drawMediaOverlay(g, L);
+}
+
+// Fast frame source: decodes the clip in order with WebCodecs (through mediabunny) instead of seeking
+// the <video> element for every frame. Seeking is what made a 3 minute clip take about 3 minutes to
+// render. Returns null when this phone or this file can't use the fast path (the seek path is used then).
+async function openFastDecoder(blob) {
+  try {
+    if (typeof VideoDecoder === "undefined" || !blob) return null;
+    const input = new Input({ source: new BlobSource(blob), formats: [MP4, WEBM] });
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || !(await track.canDecode())) {
+      input.dispose();
+      return null;
+    }
+    const w = await track.getDisplayWidth();
+    const h = await track.getDisplayHeight();
+    if (!w || !h) {
+      input.dispose();
+      return null;
+    }
+    const sink = new CanvasSink(track, { pool: 3 });
+    const scratch = document.createElement("canvas");
+    scratch.width = Math.round(w);
+    scratch.height = Math.round(h);
+    return { input, sink, w, h, scratch, sg: scratch.getContext("2d") };
+  } catch (e) {
+    return null;
+  }
+}
+
+// Waits a moment when the encoder already has enough frames queued, so memory stays small on long clips.
+function waitEncoderRoom(encoder) {
+  if (typeof encoder.encodeQueueSize !== "number" || encoder.encodeQueueSize <= 6 || !("ondequeue" in encoder)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { encoder.removeEventListener("dequeue", done); resolve(); };
+    encoder.addEventListener("dequeue", done);
+  });
 }
 
 /* ------------------------------ WebCodecs + Mp4Muxer ------------------------------ */
@@ -152,19 +193,67 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
 
   const fps = 30;
   const totalFrames = Math.max(1, Math.round(limit * fps));
-  for (let i = 0; i < totalFrames; i++) {
-    throwIfAborted();
-    const t = Math.min(limit, i / fps);
-    video.currentTime = safeOffset + t;
-    await new Promise((res) => {
-      const tm = setTimeout(res, 400);
-      video.onseeked = () => { clearTimeout(tm); res(); };
-    });
-    drawFrame(g, staticCanvas, L, video);
+  let frameIndex = 0;
+  const pushFrame = async (t, drawIt, key) => {
+    drawIt();
     const frame = new VideoFrame(canvas, { timestamp: Math.round(t * 1_000_000), duration: Math.round(1_000_000 / fps) });
-    encoder.encode(frame, { keyFrame: i % 30 === 0 });
+    encoder.encode(frame, { keyFrame: key || frameIndex % 30 === 0 });
     frame.close();
-    if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, limit);
+    frameIndex++;
+    if (frameIndex % 5 === 0) onProgress(Math.min(99, Math.floor((t / limit) * 100)), t, limit);
+    await waitEncoderRoom(encoder);
+  };
+  const drawSrc = (src, fw, fh) => drawFrameSrc(g, staticCanvas, L, src, fw, fh);
+
+  // fast path: decode the clip in order, no seeking for every frame
+  let fastDone = false;
+  const fast = await openFastDecoder(videoBlob);
+  if (fast) {
+    try {
+      let cur = null;
+      for await (const wc of fast.sink.canvases(safeOffset, safeOffset + limit)) {
+        throwIfAborted();
+        if (frameIndex >= totalFrames) break;
+        if (!cur) {
+          fast.sg.drawImage(wc.canvas, 0, 0);
+          cur = fast.scratch;
+          continue;
+        }
+        const ts = Math.max(0, wc.timestamp - safeOffset);
+        while (frameIndex < totalFrames && frameIndex / fps < ts - 1e-4) {
+          await pushFrame(Math.min(limit, frameIndex / fps), () => drawSrc(cur, fast.w, fast.h), frameIndex === 0);
+        }
+        fast.sg.drawImage(wc.canvas, 0, 0);
+        cur = fast.scratch;
+      }
+      while (cur && frameIndex < totalFrames) {
+        throwIfAborted();
+        await pushFrame(Math.min(limit, frameIndex / fps), () => drawSrc(cur, fast.w, fast.h), frameIndex === 0);
+      }
+      fastDone = frameIndex >= totalFrames;
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      if (frameIndex > 0) throw e; // frames are already in the encoder, so this try has to fail over
+      fastDone = false;
+    } finally {
+      try { fast.input.dispose(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  if (!fastDone) {
+    // slow but safe: seek the <video> to every frame
+    frameIndex = 0;
+    for (let i = 0; i < totalFrames; i++) {
+      throwIfAborted();
+      const t = Math.min(limit, i / fps);
+      video.currentTime = safeOffset + t;
+      await new Promise((res) => {
+        const tm = setTimeout(res, 400);
+        video.onseeked = () => { clearTimeout(tm); res(); };
+      });
+      throwIfAborted();
+      await pushFrame(t, () => drawFrame(g, staticCanvas, L, video), i === 0);
+    }
   }
 
   let hasAudio = false;
@@ -522,28 +611,84 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
 
   const fps = 30;
   const totalFrames = Math.max(1, Math.round(total * fps));
-  let ci = 0;
-  for (let i = 0; i < totalFrames; i++) {
-    throwIfAborted();
-    const t = Math.min(total, i / fps);
-    while (ci < built.length - 1 && t >= built[ci].end) ci++;
-    const clip = built[ci];
-    const local = Math.max(0, Math.min(clip.window, t - clip.start));
-    if (clip.kind === "video") {
-      clip.video.currentTime = local;
-      await new Promise((res) => {
-        const tm = setTimeout(res, 400);
-        clip.video.onseeked = () => { clearTimeout(tm); res(); };
-      });
-      throwIfAborted();
-      drawFrame(g, clip.staticCanvas, clip.L, clip.video);
-    } else {
-      drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
-    }
+  let frameIndex = 0;
+  const pushFrame = async (t, drawIt, key) => {
+    drawIt();
     const frame = new VideoFrame(canvas, { timestamp: Math.round(t * 1_000_000), duration: Math.round(1_000_000 / fps) });
-    encoder.encode(frame, { keyFrame: i % 30 === 0 || local < 0.001 });
+    encoder.encode(frame, { keyFrame: key || frameIndex % 30 === 0 });
     frame.close();
-    if (i % 5 === 0) onProgress(Math.min(99, Math.floor((i / totalFrames) * 100)), t, total);
+    frameIndex++;
+    if (frameIndex % 5 === 0) onProgress(Math.min(99, Math.floor((t / total) * 100)), t, total);
+    await waitEncoderRoom(encoder);
+  };
+
+  // Clip by clip. Video clips are decoded in order when the phone can (fast); otherwise the <video>
+  // element seeks to every frame (slow, but works everywhere).
+  for (let ci = 0; ci < built.length; ci++) {
+    throwIfAborted();
+    const clip = built[ci];
+    const nClip = Math.max(1, Math.round(clip.window * fps));
+    const timeAt = (k) => Math.min(total, clip.start + k / fps);
+    if (clip.kind !== "video") {
+      for (let k = 0; k < nClip; k++) {
+        throwIfAborted();
+        await pushFrame(timeAt(k), () => drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop), k === 0);
+      }
+      continue;
+    }
+
+    let fastDone = false;
+    let k = 0;
+    const fast = await openFastDecoder(clip.blob);
+    if (fast) {
+      const startIdx = frameIndex;
+      let cur = null;
+      const drawSrc = (src) => drawFrameSrc(g, clip.staticCanvas, clip.L, src, fast.w, fast.h);
+      try {
+        for await (const wc of fast.sink.canvases(0, clip.window)) {
+          throwIfAborted();
+          if (k >= nClip) break;
+          if (!cur) {
+            fast.sg.drawImage(wc.canvas, 0, 0);
+            cur = fast.scratch;
+            continue;
+          }
+          while (k < nClip && k / fps < wc.timestamp - 1e-4) {
+            await pushFrame(timeAt(k), () => drawSrc(cur), k === 0);
+            k++;
+          }
+          fast.sg.drawImage(wc.canvas, 0, 0);
+          cur = fast.scratch;
+        }
+        while (cur && k < nClip) {
+          throwIfAborted();
+          await pushFrame(timeAt(k), () => drawSrc(cur), k === 0);
+          k++;
+        }
+        fastDone = k >= nClip;
+      } catch (e) {
+        if (e && e.name === "AbortError") throw e;
+        if (frameIndex > startIdx) throw e; // frames are already in the encoder, so this try has to fail over
+        fastDone = false;
+      } finally {
+        try { fast.input.dispose(); } catch (e) { /* ignore */ }
+      }
+    }
+
+    if (!fastDone) {
+      for (let j = 0; j < nClip; j++) {
+        throwIfAborted();
+        const t = timeAt(j);
+        const local = Math.max(0, Math.min(clip.window, t - clip.start));
+        clip.video.currentTime = local;
+        await new Promise((res) => {
+          const tm = setTimeout(res, 400);
+          clip.video.onseeked = () => { clearTimeout(tm); res(); };
+        });
+        throwIfAborted();
+        await pushFrame(t, () => drawFrame(g, clip.staticCanvas, clip.L, clip.video), j === 0);
+      }
+    }
   }
 
   let hasAudio = false;
