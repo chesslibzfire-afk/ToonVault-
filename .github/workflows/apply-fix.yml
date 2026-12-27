@@ -1,0 +1,57 @@
+name: Apply combine-clips patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decode and apply the patch
+        env:
+          EXPECTED_SHA: 47e76746573da8957c37c9bfdb2ba6e3eaeaf4e90a4c20b234563b7218efc872
+        run: |
+          set -e
+          for f in .github/fixpart0?.b64; do sed 's/^x//' "$f"; done | tr -d '\n' | base64 -d | gunzip > /tmp/fix.patch
+          ACTUAL=$(sha256sum /tmp/fix.patch | awk '{print $1}')
+          echo "patch sha256: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_SHA"
+          git apply --whitespace=nowarn /tmp/fix.patch
+          git status --short
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Refresh lockfile if needed
+        run: npm install --package-lock-only --no-audit --no-fund
+
+      - name: Verify build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "nothing to commit"; exit 1; }
+          git commit -m "feat: combine clips (Select mode, hard cuts, per-clip card text, save to Vault)"
+          git push
+
+      - name: Remove the temporary files
+        run: |
+          set -e
+          git pull --rebase
+          git rm -q .github/workflows/apply-fix.yml .github/fixpart*.b64
+          git commit -m "chore: remove temporary combine-clips fix files"
+          git push
