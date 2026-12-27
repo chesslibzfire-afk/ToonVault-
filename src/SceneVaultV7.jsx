@@ -6,7 +6,7 @@ import { SCENE_MOODS as MOODS, loadCustomMoods, saveCustomMoods, moodOnScene } f
 import { saveClipBlob, getClipBlob, deleteClipBlob } from "./videoStore";
 import { shareFile, drawStoryCard } from "./shareTools2";
 import { renderFramedStoryVideo, renderCombinedStoryVideo } from "./storyVideo2";
-import { planCombine, isEmojiOnlyNote, moveItem, COMBINE_MAX, COMBINE_MAX_SECONDS, STILL_SECONDS } from "./clipCombine";
+import { planCombine, isEmojiOnlyNote, moveItem, COMBINE_MAX, COMBINE_MAX_SECONDS, STILL_SECONDS, MIN_CLIP_SECONDS, FADE_SECONDS } from "./clipCombine";
 import { APP_NAME, loadBrandLogo, drawBrandLogo } from "./brand";
 import { MAX_COMMENT } from "./cardLayout";
 import { useBackLayer } from "./backNav";
@@ -2534,19 +2534,46 @@ const combineMiniBtn = {
   flex: "0 0 auto",
 };
 
-// Order list for the selected clips: shows what each clip's card will say and lets the user reorder.
-function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onStart }) {
+// Small two-way choice button used by the combine sheet (fade / hard cut, card / plain).
+function CombineChoice({ label, active, onClick }) {
+  return (
+    <button
+      type="button"
+      className="sv-btn"
+      aria-pressed={active}
+      onClick={onClick}
+      style={{ flex: 1, padding: "7px 6px", border: nbBorder, borderRadius: 2, background: active ? NB.yellow : NB.paper, color: active ? NB.onYellow : NB.ink, boxShadow: nbShadow(2), fontFamily: F.mono, fontWeight: 700, fontSize: 11, lineHeight: 1.2, cursor: "pointer", textAlign: "center" }}
+    >
+      {label}
+    </button>
+  );
+}
+
+// Order list for the selected clips: shows what each clip's card will say and lets the user reorder,
+// trim each clip, and pick fades at the cuts and the card-frame or plain (no card) look.
+function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, onFade, onPlain, onClose, onMove, onRemove, onStart }) {
   const canStart = plan.ok && entries.length >= 2;
+  const secText = (sec) => {
+    const s = Math.max(0, Math.round(sec * 10) / 10);
+    return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+  };
   return (
     <Sheet title="COMBINE CLIPS" onClose={onClose} z={930}>
       <div style={{ fontFamily: F.mono, fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
-        They play in this order with a hard cut. Each clip keeps its own card text: title, episode, comment and mood.
+        {fade ? "They play in this order with a short fade at each cut." : "They play in this order with a hard cut."}{" "}
+        {plain ? "Plain video has no card, no title and no comment." : "Each clip keeps its own card text: title, episode, comment and mood."}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {entries.map((e, i) => {
           const sc = e.scene;
           const mood = moodOnScene(sc);
           const vid = e.kind === "video";
+          const full = vid && typeof e.dur === "number" && e.dur > 0 ? Math.round(e.dur * 10) / 10 : 0;
+          const tr = trims[sc.id] || {};
+          const start = Math.min(Math.max(0, typeof tr.start === "number" ? tr.start : 0), Math.max(0, full - MIN_CLIP_SECONDS));
+          const end = Math.min(full, Math.max(typeof tr.end === "number" ? tr.end : full, start + MIN_CLIP_SECONDS));
+          const win = Math.max(0, end - start);
+          const trimmedOn = full > 0 && (start > 0.001 || end < full - 0.001);
           return (
             <div key={sc.id} style={{ display: "flex", gap: 8, alignItems: "stretch", border: nbBorder, background: "#fff", boxShadow: nbShadow(2), padding: 8 }}>
               <div style={{ position: "relative", width: 84, flex: "0 0 auto", aspectRatio: "4 / 3", background: NB.dark, border: nbBorder, overflow: "hidden", alignSelf: "flex-start" }}>
@@ -2560,7 +2587,7 @@ function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onS
               <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
                 <div style={{ fontFamily: F.display, fontSize: 15, lineHeight: 1.1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.name || (vid ? "Clip" : "Screenshot")}</div>
                 <div style={{ fontFamily: F.mono, fontSize: 10, fontWeight: 700 }}>
-                  {vid ? "▶" : "🖼️"} {e.dur === "measuring" || e.dur == null ? "reading length…" : e.dur === "missing" ? "file missing" : fmtDuration(e.dur) || `${Math.round(e.dur)}s`}
+                  {vid ? "▶" : "🖼️"} {e.dur === "measuring" || e.dur == null ? "reading length…" : e.dur === "missing" ? "file missing" : trimmedOn ? `${secText(win)} of ${secText(full)}` : secText(e.dur)}
                 </div>
                 <div style={{ fontFamily: F.mono, fontSize: 10, lineHeight: 1.35 }}>
                   <span style={{ background: "#FFD400", padding: "0 4px", border: "1px solid #000000", fontWeight: 700 }}>{showTitle || "TOONVAULT"}</span>
@@ -2570,6 +2597,37 @@ function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onS
                   {mood ? <>{mood.icon} {mood.label || ""} </> : null}
                   {sc.note ? <>💬 {sc.note}</> : !mood ? <span style={{ opacity: 0.55 }}>No comment or mood</span> : null}
                 </div>
+                {full > MIN_CLIP_SECONDS + 0.05 && (
+                  <div style={{ marginTop: 4 }}>
+                    <div style={{ fontFamily: F.mono, fontSize: 10, fontWeight: 700 }}>
+                      {trimmedOn ? `✂ ${secText(start)} to ${secText(end)} (${secText(win)})` : "✂ Full clip"}
+                    </div>
+                    <input
+                      type="range"
+                      aria-label={`Trim start of clip ${i + 1}`}
+                      min={0}
+                      max={Math.max(0, full - MIN_CLIP_SECONDS)}
+                      step={0.1}
+                      value={start}
+                      onChange={(ev) => onTrim(sc.id, { start: Math.min(Number(ev.target.value), Math.max(0, end - MIN_CLIP_SECONDS)), end })}
+                      style={{ width: "100%", display: "block", margin: 0, accentColor: "#111111" }}
+                    />
+                    <input
+                      type="range"
+                      aria-label={`Trim end of clip ${i + 1}`}
+                      min={MIN_CLIP_SECONDS}
+                      max={full}
+                      step={0.1}
+                      value={end}
+                      onChange={(ev) => onTrim(sc.id, { start, end: Math.min(full, Math.max(Number(ev.target.value), start + MIN_CLIP_SECONDS)) })}
+                      style={{ width: "100%", display: "block", margin: 0, accentColor: "#111111" }}
+                    />
+                    <div style={{ display: "flex", justifyContent: "space-between", fontFamily: F.mono, fontSize: 9, opacity: 0.65 }}>
+                      <span>start {secText(start)}</span>
+                      <span>end {secText(end)}</span>
+                    </div>
+                  </div>
+                )}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: "0 0 auto" }}>
                 <button className="sv-btn" aria-label="Move up" disabled={i === 0} onClick={() => onMove(i, i - 1)} style={{ ...combineMiniBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
@@ -2580,10 +2638,23 @@ function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onS
           );
         })}
       </div>
+      <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ fontFamily: F.mono, fontSize: 11, fontWeight: 700, width: 52, flex: "0 0 auto" }}>At cuts</div>
+          <CombineChoice label="Fade" active={!!fade} onClick={() => onFade(true)} />
+          <CombineChoice label="Hard cut" active={!fade} onClick={() => onFade(false)} />
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ fontFamily: F.mono, fontSize: 11, fontWeight: 700, width: 52, flex: "0 0 auto" }}>Style</div>
+          <CombineChoice label="Card frame" active={!plain} onClick={() => onPlain(false)} />
+          <CombineChoice label="Plain · no card" active={!!plain} onClick={() => onPlain(true)} />
+        </div>
+      </div>
       <div style={{ marginTop: 12, fontFamily: F.mono, fontSize: 12, lineHeight: 1.5 }}>
         {plan.total > 0 && <div>Total length: <b>{fmtDuration(Math.round(plan.total)) || `${Math.round(plan.total)}s`}</b> (limit {fmtDuration(COMBINE_MAX_SECONDS)})</div>}
         {!plan.ok && plan.errors.map((er, i) => <div key={i} style={{ color: "#C62828", marginTop: 4 }}>⚠ {er}</div>)}
-        <div style={{ opacity: 0.7, marginTop: 4 }}>Screenshots stay on screen for {STILL_SECONDS} seconds. Rendering takes about as long as the combined video. Keep this screen open.</div>
+        {fade && <div style={{ opacity: 0.7, marginTop: 4 }}>Each fade takes {FADE_SECONDS} seconds and goes through black. The sound fades with the picture.</div>}
+        <div style={{ opacity: 0.7, marginTop: 4 }}>Screenshots stay on screen for {STILL_SECONDS} seconds. Fades and trims show in the preview after it renders. Keep this screen open.</div>
       </div>
       <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 14 }}>
         <button className="sv-btn" onClick={onClose} style={btn()}>CANCEL</button>
@@ -2594,7 +2665,7 @@ function CombineSheet({ entries, showTitle, plan, onClose, onMove, onRemove, onS
 }
 
 // Full-screen render: builds the combined card video, then lets the user share it or save it to the Vault.
-function CombineRender({ plan, entries, showLookup, theme, onClose, onSave }) {
+function CombineRender({ plan, entries, showLookup, theme, fade, plain, onClose, onSave }) {
   const [phase, setPhase] = useState("preparing"); // preparing | rendering | done | error
   const [pct, setPct] = useState(0);
   const [info, setInfo] = useState(null);
@@ -2641,6 +2712,8 @@ function CombineRender({ plan, entries, showLookup, theme, onClose, onSave }) {
             blob,
             imageSrc: sc.thumb,
             duration: seg.duration,
+            trimStart: seg.trimStart || 0,
+            trimEnd: (seg.trimStart || 0) + seg.duration,
             title: sh ? sh.name : "ToonVault",
             comment: sc.note || "",
             emojiOnly: isEmojiOnlyNote(sc.note),
@@ -2653,6 +2726,8 @@ function CombineRender({ plan, entries, showLookup, theme, onClose, onSave }) {
         const res = await renderCombinedStoryVideo(items, {
           theme,
           crop: "auto",
+          fade: fade ? FADE_SECONDS : 0,
+          plain: !!plain,
           onProgress: (p, t, total) => {
             if (!ok()) return;
             setPct(p);
@@ -2744,7 +2819,7 @@ function CombineRender({ plan, entries, showLookup, theme, onClose, onSave }) {
 
         {phase === "done" && result && (
           <div style={{ width: "min(420px, 100%)", fontFamily: F.mono, fontSize: 11, opacity: 0.8, textAlign: "center", lineHeight: 1.5 }}>
-            {fmtDuration(result.seconds) || `${result.seconds}s`} · {plan.segments.length} clips · hard cuts · 1080 × 1920 when your phone allows it
+            {fmtDuration(result.seconds) || `${result.seconds}s`} · {plan.segments.length} clips · {fade ? "fades at cuts" : "hard cuts"} · {plain ? "plain video, no card" : "card frame"} · 1080 × 1920 when your phone allows it
             {result.trimmed ? " · the end was trimmed to fit 3 minutes" : ""}
             {result.ext === ".webm" ? " · recorded as WebM; some apps may not accept it" : ""}
           </div>
@@ -2825,6 +2900,9 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const durRef = useRef({});
   const [combineStage, setCombineStage] = useState(null); // null | "sheet" | "render"
   const [combineTheme, setCombineTheme] = useState("scene");
+  const [combineTrims, setCombineTrims] = useState({}); // scene id -> { start, end } in seconds of the clip file
+  const [combineFade, setCombineFade] = useState(true); // fade at each cut (false = hard cut)
+  const [combinePlain, setCombinePlain] = useState(false); // true = plain video, no card frame
 
   // refs mirror state so async flows never read stale data
   const showsRef = useRef([]);
@@ -3152,6 +3230,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const resetSelect = () => {
     setSelecting(false);
     setSelected([]);
+    setCombineTrims({});
   };
   const toggleSelect = (sc) => {
     if (sc.combined) {
@@ -3211,8 +3290,16 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     [selected, scenes, durations]
   );
   const combinePlan = useMemo(
-    () => planCombine(combineEntries.map((e) => ({ id: e.scene.id, kind: e.kind, duration: e.dur }))),
-    [combineEntries]
+    () =>
+      planCombine(
+        combineEntries.map((e) => ({
+          id: e.scene.id,
+          kind: e.kind,
+          duration: e.dur,
+          trim: combineTrims[e.scene.id] || undefined,
+        }))
+      ),
+    [combineEntries, combineTrims]
   );
   const startCombine = async () => {
     if (!combinePlan.ok) return;
@@ -3709,6 +3796,12 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           entries={combineEntries}
           showTitle={(() => { const s = combineEntries[0] && combineEntries[0].scene.showId ? showById(combineEntries[0].scene.showId) : null; return s ? s.name : "ToonVault"; })()}
           plan={combinePlan}
+          trims={combineTrims}
+          fade={combineFade}
+          plain={combinePlain}
+          onTrim={(id, tr) => setCombineTrims((m) => ({ ...m, [id]: tr }))}
+          onFade={setCombineFade}
+          onPlain={setCombinePlain}
           onClose={() => setCombineStage(null)}
           onMove={(from, to) => setSelected(moveItem(selected, from, to))}
           onRemove={(id) => setSelected(selected.filter((x) => x !== id))}
@@ -3721,6 +3814,8 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           entries={combineEntries}
           showLookup={showById}
           theme={combineTheme}
+          fade={combineFade}
+          plain={combinePlain}
           onClose={() => { setCombineStage(null); resetSelect(); }}
           onSave={saveCombinedClip}
         />

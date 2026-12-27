@@ -4,7 +4,7 @@ import { loadBrandLogo } from "./brand";
 import { layoutCard, layoutCardShared, drawCardStatic, drawCardImage, drawMediaOverlay } from "./cardLayout";
 import { detectVideoBars, detectBars, cropRect } from "./autoCrop";
 import { readDuration } from "./videoLength";
-import { STILL_SECONDS } from "./clipCombine";
+import { STILL_SECONDS, MIN_CLIP_SECONDS } from "./clipCombine";
 
 // Renders a clip INSIDE the comic-book 9:16 story card and records it as a playable video.
 //
@@ -570,6 +570,37 @@ function drawStillFrame(g, staticCanvas, L, img, d, crop) {
   drawMediaOverlay(g, L);
 }
 
+// Plain export: the (cropped) picture fills the whole canvas. No card, no text, no badge.
+function drawPlainSrc(g, w, h, src, crop) {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  const c = crop;
+  if (!c || !c.sw || !c.sh) return;
+  const s = Math.max(w / c.sw, h / c.sh);
+  const sw = w / s;
+  const sh = h / s;
+  g.drawImage(src, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, 0, 0, w, h);
+}
+
+// Black overlay for the fade at a cut: 0 = clear picture, 1 = full black.
+function fadeAlpha(clip, local) {
+  let a = 0;
+  if (clip.fadeIn > 0 && local < clip.fadeIn) a = Math.max(a, 1 - Math.max(0, local) / clip.fadeIn);
+  if (clip.fadeOut > 0 && local > clip.window - clip.fadeOut) a = Math.max(a, (local - (clip.window - clip.fadeOut)) / clip.fadeOut);
+  return Math.min(1, Math.max(0, a));
+}
+
+function drawFade(g, w, h, a) {
+  if (a <= 0.002) return;
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = a;
+  g.fillStyle = "#000000";
+  g.fillRect(0, 0, w, h);
+  g.restore();
+}
+
 function writeSilence(aEnc, startSample, samples, rate, step) {
   for (let off = 0; off < samples; off += step) {
     const len = Math.min(step, samples - off);
@@ -622,6 +653,15 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
     await waitEncoderRoom(encoder);
   };
 
+  const plain = !!ctx.plain;
+  const W = canvas.width;
+  const H = canvas.height;
+  // Draws the base picture for this clip, then the black fade overlay for its local time.
+  const paint = (clip, local, drawBase) => {
+    drawBase();
+    drawFade(g, W, H, fadeAlpha(clip, local));
+  };
+
   // Clip by clip. Video clips are decoded in order when the phone can (fast); otherwise the <video>
   // element seeks to every frame (slow, but works everywhere).
   for (let ci = 0; ci < built.length; ci++) {
@@ -629,23 +669,26 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
     const clip = built[ci];
     const nClip = Math.max(1, Math.round(clip.window * fps));
     const timeAt = (k) => Math.min(total, clip.start + k / fps);
+    const drawStill = () => (plain ? drawPlainSrc(g, W, H, clip.img, clip.crop) : drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop));
     if (clip.kind !== "video") {
       for (let k = 0; k < nClip; k++) {
         throwIfAborted();
-        await pushFrame(timeAt(k), () => drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop), k === 0);
+        const local = k / fps;
+        await pushFrame(timeAt(k), () => paint(clip, local, drawStill), k === 0);
       }
       continue;
     }
 
+    const offset = clip.offset || 0;
     let fastDone = false;
     let k = 0;
     const fast = await openFastDecoder(clip.blob);
     if (fast) {
       const startIdx = frameIndex;
       let cur = null;
-      const drawSrc = (src) => drawFrameSrc(g, clip.staticCanvas, clip.L, src, fast.w, fast.h);
+      const drawSrc = (src) => (plain ? drawPlainSrc(g, W, H, src, clip.crop) : drawFrameSrc(g, clip.staticCanvas, clip.L, src, fast.w, fast.h));
       try {
-        for await (const wc of fast.sink.canvases(0, clip.window)) {
+        for await (const wc of fast.sink.canvases(offset, offset + clip.window)) {
           throwIfAborted();
           if (k >= nClip) break;
           if (!cur) {
@@ -653,8 +696,10 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
             cur = fast.scratch;
             continue;
           }
-          while (k < nClip && k / fps < wc.timestamp - 1e-4) {
-            await pushFrame(timeAt(k), () => drawSrc(cur), k === 0);
+          const ts = Math.max(0, wc.timestamp - offset);
+          while (k < nClip && k / fps < ts - 1e-4) {
+            const local = k / fps;
+            await pushFrame(timeAt(k), () => paint(clip, local, () => drawSrc(cur)), k === 0);
             k++;
           }
           fast.sg.drawImage(wc.canvas, 0, 0);
@@ -662,7 +707,8 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
         }
         while (cur && k < nClip) {
           throwIfAborted();
-          await pushFrame(timeAt(k), () => drawSrc(cur), k === 0);
+          const local = k / fps;
+          await pushFrame(timeAt(k), () => paint(clip, local, () => drawSrc(cur)), k === 0);
           k++;
         }
         fastDone = k >= nClip;
@@ -678,15 +724,16 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
     if (!fastDone) {
       for (let j = 0; j < nClip; j++) {
         throwIfAborted();
+        const local = j / fps;
         const t = timeAt(j);
-        const local = Math.max(0, Math.min(clip.window, t - clip.start));
-        clip.video.currentTime = local;
+        clip.video.currentTime = offset + Math.max(0, Math.min(clip.window, local));
         await new Promise((res) => {
           const tm = setTimeout(res, 400);
           clip.video.onseeked = () => { clearTimeout(tm); res(); };
         });
         throwIfAborted();
-        await pushFrame(t, () => drawFrame(g, clip.staticCanvas, clip.L, clip.video), j === 0);
+        const drawSrcEl = () => (plain ? drawPlainSrc(g, W, H, clip.video, clip.crop) : drawFrame(g, clip.staticCanvas, clip.L, clip.video));
+        await pushFrame(t, () => paint(clip, local, drawSrcEl), j === 0);
       }
     }
   }
@@ -708,14 +755,28 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
           try {
             const audioBuf = await ac.decodeAudioData(await clip.blob.arrayBuffer());
             const ch = Math.min(2, audioBuf.numberOfChannels);
-            const have = Math.max(0, Math.min(segSamples, audioBuf.length));
+            const srcStart = Math.min(audioBuf.length, Math.round((clip.offset || 0) * RATE));
+            const have = Math.max(0, Math.min(segSamples, audioBuf.length - srcStart));
             const a = audioBuf.getChannelData(0);
             const b = audioBuf.getChannelData(ch > 1 ? 1 : 0);
+            const fiS = Math.round((clip.fadeIn || 0) * RATE); // fade-in (samples) at the start of this clip
+            const foS = Math.round((clip.fadeOut || 0) * RATE); // fade-out (samples) at the end of this clip
             for (let off = 0; off < have; off += step) {
               const len = Math.min(step, have - off);
               const planar = new Float32Array(len * 2);
-              planar.set(a.subarray(off, off + len), 0);
-              planar.set(b.subarray(off, off + len), len);
+              if (fiS > 0 || foS > 0) {
+                for (let i = 0; i < len; i++) {
+                  const idx = off + i;
+                  let gn = 1;
+                  if (fiS > 0 && idx < fiS) gn = idx / fiS;
+                  if (foS > 0 && idx > segSamples - foS) gn = Math.min(gn, Math.max(0, (segSamples - idx) / foS));
+                  planar[i] = a[srcStart + idx] * gn;
+                  planar[len + i] = b[srcStart + idx] * gn;
+                }
+              } else {
+                planar.set(a.subarray(srcStart + off, srcStart + off + len), 0);
+                planar.set(b.subarray(srcStart + off, srcStart + off + len), len);
+              }
               const ad = new AudioData({
                 format: "f32-planar",
                 sampleRate: RATE,
@@ -753,7 +814,7 @@ async function renderClipsWithWebCodecs(ctx, total, onProgress, throwIfAborted) 
 // Fallback for phones without WebCodecs: play the clips one by one (stills held in real time) and
 // record the canvas with MediaRecorder, at 720 x 1280 like a single clip.
 async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborted, setWakeLock) {
-  const { built, canvas, g } = ctx;
+  const { built, canvas, g, plain } = ctx;
   if (typeof MediaRecorder === "undefined") throw new Error("This phone can't record video from inside the app.");
 
   const video = document.createElement("video");
@@ -767,6 +828,7 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
   let wakeLock = null;
   let recorder = null;
   let audioCtx = null;
+  let fadeGain = null;
   let onVisibility = null;
   const liveTracks = [];
 
@@ -778,7 +840,9 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
         audioCtx = new AC();
         const node = audioCtx.createMediaElementSource(video);
         const dest = audioCtx.createMediaStreamDestination();
-        node.connect(dest);
+        fadeGain = audioCtx.createGain(); // fades the sound with the picture at each cut
+        node.connect(fadeGain);
+        fadeGain.connect(dest);
         audioTracks = dest.stream.getAudioTracks();
         if (audioTracks.length) video.muted = false;
         if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
@@ -828,10 +892,20 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
       throwIfAborted();
       const clip = built[i];
       if (clip.kind === "video") {
+        const offset = clip.offset || 0;
         video.src = clip.url;
         await waitForEvent(video, ["loadeddata"], 10000, "This phone couldn't play a clip for the combined video.");
         throwIfAborted();
-        try { video.currentTime = 0; } catch (e) { /* ignore */ }
+        if (offset > 0.01) {
+          video.currentTime = offset;
+          await new Promise((res) => {
+            const tm = setTimeout(res, 1500);
+            video.onseeked = () => { clearTimeout(tm); res(); };
+          });
+          throwIfAborted();
+        } else {
+          try { video.currentTime = 0; } catch (e) { /* ignore */ }
+        }
         try {
           await video.play();
         } catch (e) {
@@ -844,8 +918,12 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
           const tick = () => {
             try {
               throwIfAborted();
-              drawFrame(g, clip.staticCanvas, clip.L, video);
-              const local = Math.max(0, video.currentTime);
+              const local = Math.max(0, video.currentTime - offset);
+              if (plain) drawPlainSrc(g, canvas.width, canvas.height, video, clip.crop);
+              else drawFrame(g, clip.staticCanvas, clip.L, video);
+              const a = fadeAlpha(clip, local);
+              drawFade(g, canvas.width, canvas.height, a);
+              if (fadeGain) fadeGain.gain.value = 1 - a;
               const now = performance.now();
               if (local > lastT + 0.01) { lastT = local; lastAdvance = now; }
               const t = clip.start + Math.min(local, clip.window);
@@ -860,16 +938,20 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
           raf = requestAnimationFrame(tick);
         });
         video.pause();
+        if (fadeGain) fadeGain.gain.value = 1;
       } else {
-        drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
+        const base = () => (plain ? drawPlainSrc(g, canvas.width, canvas.height, clip.img, clip.crop) : drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop));
+        base();
         await new Promise((resolve, reject) => {
           const start = performance.now();
           const tick = () => {
             try {
               throwIfAborted();
-              drawStillFrame(g, clip.staticCanvas, clip.L, clip.img, clip.d, clip.crop);
               const elapsed = (performance.now() - start) / 1000;
-              const t = clip.start + Math.min(clip.window, elapsed);
+              const local = Math.min(clip.window, elapsed);
+              base();
+              drawFade(g, canvas.width, canvas.height, fadeAlpha(clip, local));
+              const t = clip.start + local;
               onProgress(Math.min(99, Math.floor((t / total) * 100)), Math.min(t, total), total);
               if (elapsed >= clip.window) return resolve();
               raf = requestAnimationFrame(tick);
@@ -905,12 +987,16 @@ async function recordCombinedLive(ctx, total, trimmed, onProgress, throwIfAborte
 }
 
 // items, in play order: [{ scene, kind: "video"|"image", blob (video only), imageSrc (still only),
-//   title, comment, emojiOnly, mood, episodeTag }]
-// opts: { theme = "scene", crop: "auto", maxSeconds = 180, onProgress(pct, seconds, totalSeconds), signal }
+//   title, comment, emojiOnly, mood, episodeTag, trimStart, trimEnd }]
+// opts: { theme = "scene", crop: "auto", maxSeconds = 180, fade = 0 (seconds), plain = false,
+//   onProgress(pct, seconds, totalSeconds), signal }
 // Each clip gets its own card text (title, episode, comment and mood) and its own bar crop. The card
-// frame and picture window stay in one place for the whole video, and the clips switch with hard cuts.
+// frame and picture window stay in one place for the whole video. Clips play in order with hard cuts,
+// or with a short fade through black at each cut when fade > 0. With plain = true the picture fills
+// the whole frame: no card, no text, no badge. trimStart and trimEnd cut each clip (seconds in its file).
 export async function renderCombinedStoryVideo(items, opts = {}) {
-  const { theme = "scene", crop: cropMode = "auto", maxSeconds = 180, onProgress = () => {}, signal } = opts;
+  const { theme = "scene", crop: cropMode = "auto", maxSeconds = 180, fade = 0, plain = false, onProgress = () => {}, signal } = opts;
+  const fadeSec = Math.max(0, Number(fade) || 0);
   const throwIfAborted = () => { if (signal && signal.aborted) throw new DOMException("Rendering cancelled", "AbortError"); };
   const list = Array.isArray(items) ? items : [];
   if (list.length < 2) throw new Error("Pick at least 2 clips to combine.");
@@ -959,18 +1045,23 @@ export async function renderCombinedStoryVideo(items, opts = {}) {
         throwIfAborted();
         const limit = measured || (typeof it.duration === "number" && it.duration > 0 ? it.duration : 0);
         if (!limit) throw new Error(`Couldn't read the length of clip ${i + 1}.`);
+        // trim: start and end are seconds in the clip's own file
+        const tStart = Math.min(Math.max(0, typeof it.trimStart === "number" && isFinite(it.trimStart) ? it.trimStart : 0), limit);
+        const tEnd = Math.min(limit, Math.max(tStart, typeof it.trimEnd === "number" && isFinite(it.trimEnd) ? it.trimEnd : limit));
+        const win = Math.max(0, tEnd - tStart);
+        if (win < MIN_CLIP_SECONDS - 0.001) throw new Error(`Clip ${i + 1} is too short after trimming. Keep at least ${MIN_CLIP_SECONDS} seconds.`);
         let crop = { sx: 0, sy: 0, sw: video.videoWidth, sh: video.videoHeight };
         if (cropMode !== "off") {
           try {
-            crop = cropRect(video.videoWidth, video.videoHeight, await detectVideoBars(video, 0, limit), cropMode);
+            crop = cropRect(video.videoWidth, video.videoHeight, await detectVideoBars(video, tStart, win), cropMode);
           } catch (e) { /* keep the full picture */ }
           throwIfAborted();
         }
         const d = {
           title, comment, emojiOnly, mood, episodeTag, logo: brandLogo, theme, dom,
-          img: thumbImg, isVideo: true, duration: Math.round(limit),
+          img: thumbImg, isVideo: true, duration: Math.round(win),
         };
-        prepared.push({ ...base, video, url, crop, rawDuration: limit, window: limit, d });
+        prepared.push({ ...base, video, url, crop, rawDuration: win, window: win, offset: tStart, d });
       } else {
         const img = await loadImage(it.imageSrc || sc.thumb);
         if (!img) throw new Error(`Couldn't open the screenshot for item ${i + 1} to show it as a still frame.`);
@@ -984,7 +1075,7 @@ export async function renderCombinedStoryVideo(items, opts = {}) {
           title, comment, emojiOnly, mood, episodeTag, logo: brandLogo, theme, dom,
           img, isVideo: false, duration: 0,
         };
-        prepared.push({ ...base, img, video: null, url: null, crop, rawDuration: STILL_SECONDS, window: STILL_SECONDS, d });
+        prepared.push({ ...base, img, video: null, url: null, crop, rawDuration: STILL_SECONDS, window: STILL_SECONDS, offset: 0, d });
       }
     }
 
@@ -1008,14 +1099,21 @@ export async function renderCombinedStoryVideo(items, opts = {}) {
     }
     const total = cursor;
     const trimmed = clips.length !== prepared.length || clips.some((c, i) => c.window < prepared[i].rawDuration - 0.01);
+    // fades at the cuts: clip i fades out at its end and clip i+1 fades in at its start (through black).
+    // The first clip has no fade-in and the last clip has no fade-out. Short clips fade over half their length.
+    clips.forEach((c, i) => {
+      c.fadeIn = fadeSec > 0 && i > 0 ? Math.min(fadeSec, c.window / 2) : 0;
+      c.fadeOut = fadeSec > 0 && i < clips.length - 1 ? Math.min(fadeSec, c.window / 2) : 0;
+    });
 
-    // ---- one shared card layout, one still card per clip ----
+    // ---- one shared card layout, one still card per clip (skipped for the plain export) ----
     const scratch = document.createElement("canvas").getContext("2d");
-    const shared = layoutCardShared(scratch, clips.map((c) => ({ aspect: c.crop.sw / c.crop.sh, d: c.d })));
+    const shared = plain ? clips.map(() => null) : layoutCardShared(scratch, clips.map((c) => ({ aspect: c.crop.sw / c.crop.sh, d: c.d })));
     clips.forEach((c, i) => { c.baseL = shared[i]; });
     const build = (size) => {
       const k = size.w / 720;
       const built = clips.map((c) => {
+        if (plain) return { ...c, staticCanvas: null, L: null };
         const staticCanvas = document.createElement("canvas");
         staticCanvas.width = size.w;
         staticCanvas.height = size.h;
@@ -1030,7 +1128,7 @@ export async function renderCombinedStoryVideo(items, opts = {}) {
       canvas.height = size.h;
       const g = canvas.getContext("2d");
       g.setTransform(k, 0, 0, k, 0, 0);
-      return { size, built, canvas, g };
+      return { size, built, canvas, g, plain };
     };
 
     const sizes = await pickSizes();

@@ -5,8 +5,24 @@ export const COMBINE_MIN = 2;
 export const COMBINE_MAX = 8;
 export const COMBINE_MAX_SECONDS = 180; // 3 minutes
 export const STILL_SECONDS = 3; // how long a screenshot stays on screen
+export const MIN_CLIP_SECONDS = 0.5; // shortest trim a clip can have
+export const FADE_SECONDS = 0.4; // how long a fade takes at each cut (when fades are on)
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// The part of one item that plays. items: { kind, duration, trim: { start, end } | undefined }
+// trim is in seconds of the source clip. Screenshots always play their full still length.
+// Returns { start, end, duration, trimmed }.
+export function trimWindow(item, stillSeconds = STILL_SECONDS) {
+  const kind = item && item.kind === "image" ? "image" : "video";
+  if (kind === "image") return { start: 0, end: stillSeconds, duration: stillSeconds, trimmed: false };
+  const full = item && typeof item.duration === "number" && isFinite(item.duration) && item.duration > 0 ? item.duration : 0;
+  if (!full) return { start: 0, end: 0, duration: 0, trimmed: false };
+  const tr = (item && item.trim) || {};
+  const start = clamp(typeof tr.start === "number" && isFinite(tr.start) ? tr.start : 0, 0, full);
+  const end = clamp(typeof tr.end === "number" && isFinite(tr.end) ? tr.end : full, 0, full);
+  return { start, end, duration: Math.max(0, end - start), trimmed: start > 0.001 || end < full - 0.001 };
+}
 
 export function fmtTotal(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -32,9 +48,10 @@ export function isEmojiOnlyNote(text) {
   return n > 0 && n <= 3;
 }
 
-// items, in play order: [{ id, kind: "video" | "image", duration: seconds | null | "missing" }]
+// items, in play order: [{ id, kind: "video" | "image", duration: seconds | null | "missing", trim?: { start, end } }]
 // Returns { ok, errors, segments, total, videoCount, imageCount }.
-// Each segment has { id, index, kind, duration, start, end } in seconds on the combined timeline.
+// Each segment has { id, index, kind, duration, start, end, trimStart } in seconds on the combined timeline.
+// duration is the trimmed length. trimStart is where the clip starts inside its own file.
 export function planCombine(items, opts = {}) {
   const min = opts.min ?? COMBINE_MIN;
   const max = opts.max ?? COMBINE_MAX;
@@ -52,6 +69,7 @@ export function planCombine(items, opts = {}) {
     const it = list[i];
     const kind = it.kind === "image" ? "image" : "video";
     let duration;
+    let trimStart = 0;
     if (kind === "image") {
       duration = stillSeconds;
     } else if (it.duration === "missing") {
@@ -61,12 +79,19 @@ export function planCombine(items, opts = {}) {
       duration = 0;
       waiting = true;
     } else {
-      duration = it.duration;
+      const w = trimWindow(it, stillSeconds);
+      trimStart = w.start;
+      if (w.duration < MIN_CLIP_SECONDS - 0.001) {
+        duration = 0;
+        errors.push(`Clip ${i + 1} is too short after trimming. Keep at least ${MIN_CLIP_SECONDS} seconds.`);
+      } else {
+        duration = w.duration;
+      }
     }
     if (duration > 0) {
       const start = cursor;
       cursor += duration;
-      segments.push({ id: it.id, index: i, kind, duration, start, end: cursor });
+      segments.push({ id: it.id, index: i, kind, duration, start, end: cursor, trimStart });
     }
   }
   if (waiting) errors.push("Reading clip lengths…");
