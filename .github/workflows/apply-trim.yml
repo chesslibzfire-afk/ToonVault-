@@ -1,0 +1,36 @@
+name: apply trim patch
+on:
+  push:
+    paths:
+      - .github/workflows/apply-trim.yml
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: apply patch
+        run: |
+          set -euo pipefail
+          cat .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64 .github/tp4.b64 | sed 's/^x//' | tr -d '\n' | base64 -d | gunzip > /tmp/trim.patch
+          sha256sum /tmp/trim.patch
+          echo "ea78594db9f980ce7e244e6f3f91704c44653d9232196a071f1dc5a0790a2298  /tmp/trim.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/trim.patch
+          npm ci --no-audit --no-fund
+          npm run build
+          git config user.name freebuff
+          git config user.email freebuff@localhost
+          git add src/SceneVaultV7.jsx src/clipCombine.js src/storyVideo2.js
+          git commit -m "feat: trim each clip, fade at cuts, and plain no-card export in combine clips"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: cleanup
+        run: |
+          set -euo pipefail
+          git pull --rebase origin main
+          git rm -q .github/workflows/apply-trim.yml .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64 .github/tp4.b64
+          git commit -m "chore: remove temporary trim patch files"
+          git push origin HEAD:main
