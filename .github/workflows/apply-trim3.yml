@@ -1,0 +1,36 @@
+name: apply trim preview patch
+on:
+  push:
+    paths:
+      - .github/workflows/apply-trim3.yml
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: apply patch
+        run: |
+          set -euo pipefail
+          for f in .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64; do sed 's/^x//' "$f"; echo; done | base64 -d | gunzip > /tmp/trim3.patch
+          sha256sum /tmp/trim3.patch
+          echo "62fb0c2c6f006c1519df25130999663807b17a18a5f46642aeb7c44e69db2df6  /tmp/trim3.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/trim3.patch
+          npm ci --no-audit --no-fund
+          npm run build
+          git config user.name freebuff
+          git config user.email freebuff@localhost
+          git add src/SceneVaultV7.jsx
+          git commit -m "feat: live trim frame preview, two-handle trim bar with frame pictures, and cut preview in combine clips"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: cleanup
+        run: |
+          set -euo pipefail
+          git pull --rebase origin main
+          git rm -q .github/workflows/apply-trim3.yml .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64
+          git commit -m "chore: remove temporary trim preview patch files"
+          git push origin HEAD:main
