@@ -34,3 +34,4 @@ jobs:
           git rm -q .github/workflows/apply-trim3.yml .github/tp0.b64 .github/tp1.b64 .github/tp2.b64 .github/tp3.b64
           git commit -m "chore: remove temporary trim preview patch files"
           git push origin HEAD:main
+# rerun 2
