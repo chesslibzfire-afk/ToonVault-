@@ -2534,6 +2534,458 @@ const combineMiniBtn = {
   flex: "0 0 auto",
 };
 
+// Seconds shown on the trim controls: m:ss.d (0.1 second steps).
+const fmtTrimSec = (sec) => {
+  const s = Math.max(0, Math.round(sec * 10) / 10);
+  return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+};
+
+// Trim window of one combine entry, in seconds of the clip file. Screenshots stay at the still length.
+// Returns { kind, scene, full, start, end, win }.
+function entryWindow(e, trims) {
+  const kind = e.kind === "video" ? "video" : "image";
+  const scene = e.scene;
+  if (kind === "image") { const win = STILL_SECONDS; return { kind, scene, full: 0, start: 0, end: win, win }; }
+  const full = typeof e.dur === "number" && e.dur > 0 ? Math.round(e.dur * 10) / 10 : 0;
+  const tr = (trims && trims[scene.id]) || {};
+  const start = Math.min(Math.max(0, typeof tr.start === "number" ? tr.start : 0), Math.max(0, full - MIN_CLIP_SECONDS));
+  const end = Math.min(full, Math.max(typeof tr.end === "number" ? tr.end : full, start + MIN_CLIP_SECONDS));
+  return { kind, scene, full, start, end, win: Math.max(0, end - start) };
+}
+
+/* ---------------- trim preview helpers (strip pictures, frame preview, cut player) ---------------- */
+
+// Small pictures along a clip for the trim bar. Built once per clip and kept in memory.
+const stripCache = new Map(); // scene id -> Promise<string[]>
+const STRIP_FRAMES = 8;
+
+async function buildClipStrip(sceneId) {
+  const blob = await getClipBlob(sceneId);
+  if (!blob) return [];
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.setAttribute("playsinline", "");
+  video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
+  document.body.appendChild(video);
+  const once = (name, ms) =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); video.removeEventListener(name, onEv); video.removeEventListener("error", onBad); resolve(ok); };
+      const onEv = () => finish(true);
+      const onBad = () => finish(false);
+      const timer = setTimeout(() => finish(false), ms);
+      video.addEventListener(name, onEv);
+      video.addEventListener("error", onBad);
+    });
+  try {
+    const ready = once("loadeddata", 8000);
+    video.src = url;
+    if (!(await ready)) return [];
+    const dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (!dur || !video.videoWidth || !video.videoHeight) return [];
+    const cw = 96, ch = 54;
+    const c = document.createElement("canvas");
+    c.width = cw;
+    c.height = ch;
+    const g = c.getContext("2d");
+    const out = [];
+    for (let j = 0; j < STRIP_FRAMES; j++) {
+      const t = Math.min(dur - 0.05, Math.max(0, dur * ((j + 0.5) / STRIP_FRAMES)));
+      if (Math.abs(video.currentTime - t) >= 0.02 || video.readyState < 2) {
+        const seeked = once("seeked", 1500);
+        try { video.currentTime = t; } catch (e) { break; }
+        if (!(await seeked) || !video.videoWidth) break;
+      }
+      const s = Math.max(cw / video.videoWidth, ch / video.videoHeight);
+      const sw = cw / s, sh = ch / s;
+      g.fillStyle = "#000";
+      g.fillRect(0, 0, cw, ch);
+      g.drawImage(video, (video.videoWidth - sw) / 2, (video.videoHeight - sh) / 2, sw, sh, 0, 0, cw, ch);
+      try { out.push(c.toDataURL("image/jpeg", 0.6)); } catch (e) { break; }
+    }
+    return out;
+  } catch (e) {
+    return [];
+  } finally {
+    try { video.pause(); } catch (e) { /* ignore */ }
+    video.removeAttribute("src");
+    try { video.load(); } catch (e) { /* ignore */ }
+    video.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+function getClipStrip(sceneId) {
+  if (!stripCache.has(sceneId)) {
+    if (stripCache.size >= 30) { const oldest = stripCache.keys().next().value; stripCache.delete(oldest); }
+    stripCache.set(sceneId, buildClipStrip(sceneId).catch(() => []));
+  }
+  return stripCache.get(sceneId);
+}
+
+// Waits until a preview <video> has a picture to show. Rejects after timeoutMs or on a load error.
+function waitMediaReady(video, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (video.readyState >= 2) return resolve();
+    let done = false;
+    const fin = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(tm);
+      video.removeEventListener("loadeddata", onOk);
+      video.removeEventListener("canplay", onOk);
+      video.removeEventListener("error", onBad);
+      if (ok) resolve(); else reject(new Error("media not ready"));
+    };
+    const onOk = () => fin(true);
+    const onBad = () => fin(false);
+    const tm = setTimeout(() => fin(false), timeoutMs);
+    video.addEventListener("loadeddata", onOk);
+    video.addEventListener("canplay", onOk);
+    video.addEventListener("error", onBad);
+  });
+}
+
+// Paused picture of the source clip at one time. Used while the user drags a trim handle.
+function ClipFramePreview({ scene, at, caption }) {
+  const videoRef = useRef(null);
+  const atRef = useRef(0);
+  const [url, setUrl] = useState(null);
+  const [err, setErr] = useState(false);
+  const target = Math.max(0, Number(at) || 0);
+  atRef.current = target;
+  const sceneId = scene ? scene.id : null;
+  useEffect(() => {
+    let alive = true;
+    let objUrl = null;
+    setUrl(null);
+    setErr(false);
+    (async () => {
+      const blob = sceneId ? await getClipBlob(sceneId) : null;
+      if (!alive) return;
+      if (!blob) { setErr(true); return; }
+      objUrl = URL.createObjectURL(blob);
+      setUrl(objUrl);
+    })();
+    return () => { alive = false; if (objUrl) URL.revokeObjectURL(objUrl); };
+  }, [sceneId]);
+  const jump = () => {
+    const v = videoRef.current;
+    if (!v || !(v.readyState >= 1)) return;
+    const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    if (!dur) return;
+    try { v.currentTime = Math.min(Math.max(0, atRef.current), Math.max(0, dur - 0.05)); } catch (e) { /* ignore */ }
+  };
+  useEffect(() => { jump(); }, [target, url]);
+  return (
+    <div style={{ position: "relative", width: "100%", height: 140, background: "#0a0a0c", border: nbBorder, boxShadow: nbShadow(2), overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box" }}>
+      {url && !err ? (
+        <video ref={videoRef} src={url} muted playsInline preload="auto" onLoadedMetadata={jump} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", background: "#000" }} />
+      ) : (
+        <div style={{ fontFamily: F.mono, fontSize: 11, color: "#FAF9F5", opacity: 0.75 }}>{err ? "No picture: the clip file is missing." : "Loading picture…"}</div>
+      )}
+      <div style={{ position: "absolute", left: 0, bottom: 0, background: "rgba(0,0,0,0.72)", color: "#FFFFFF", fontFamily: F.mono, fontSize: 10, fontWeight: 700, padding: "2px 6px" }}>{caption}</div>
+    </div>
+  );
+}
+
+// One bar with two yellow handles for trimming a clip. Shows small pictures along the clip, darkens
+// the parts cut away, and reports each handle move so the sheet preview can show that frame.
+function ClipTrimBar({ sceneId, full, start, end, index, onTrim, onPeek }) {
+  const barRef = useRef(null);
+  const dragRef = useRef(null);
+  const [frames, setFrames] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    setFrames([]);
+    Promise.resolve(getClipStrip(sceneId)).then((list) => { if (alive) setFrames(Array.isArray(list) ? list : []); }).catch(() => {});
+    return () => { alive = false; };
+  }, [sceneId]);
+  const pct = (t) => (full > 0 ? Math.min(100, Math.max(0, (t / full) * 100)) : 0);
+  const timeAt = (clientX) => {
+    const r = barRef.current ? barRef.current.getBoundingClientRect() : null;
+    if (!r || !r.width) return 0;
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * full;
+  };
+  const setStartTo = (t) => {
+    const ns = Math.min(Math.max(0, Math.round(t * 10) / 10), Math.max(0, end - MIN_CLIP_SECONDS));
+    onTrim({ start: ns, end });
+    if (onPeek) onPeek(ns, "start");
+  };
+  const setEndTo = (t) => {
+    const ne = Math.min(full, Math.max(start + MIN_CLIP_SECONDS, Math.round(t * 10) / 10));
+    onTrim({ start, end: ne });
+    if (onPeek) onPeek(Math.max(start, ne - 0.05), "end");
+  };
+  const down = (which) => (ev) => {
+    ev.preventDefault();
+    dragRef.current = which;
+    try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+  };
+  const move = (which) => (ev) => {
+    if (dragRef.current !== which) return;
+    ev.preventDefault();
+    const t = timeAt(ev.clientX);
+    if (which === "start") setStartTo(t); else setEndTo(t);
+  };
+  const up = (which) => () => { if (dragRef.current === which) dragRef.current = null; };
+  const key = (which) => (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    const step = (ev.shiftKey ? 1 : 0.1) * (ev.key === "ArrowRight" ? 1 : -1);
+    if (which === "start") setStartTo(start + step); else setEndTo(end + step);
+  };
+  const handleStyle = (t) => ({
+    position: "absolute", top: -5, bottom: -5, left: `${pct(t)}%`, width: 24, transform: "translateX(-50%)",
+    background: NB.yellow, border: nbBorder, borderRadius: 2, boxShadow: nbShadow(1),
+    display: "flex", alignItems: "center", justifyContent: "center",
+    fontFamily: F.mono, fontSize: 10, fontWeight: 700, color: NB.onYellow,
+    touchAction: "none", cursor: "ew-resize", userSelect: "none", zIndex: 2, boxSizing: "border-box",
+  });
+  const common = (which) => ({
+    role: "slider",
+    tabIndex: 0,
+    "data-handle": which,
+    "aria-label": `${which === "start" ? "Trim start" : "Trim end"} of clip ${index + 1}`,
+    "aria-valuemin": which === "start" ? 0 : start + MIN_CLIP_SECONDS,
+    "aria-valuemax": which === "start" ? Math.max(0, end - MIN_CLIP_SECONDS) : full,
+    "aria-valuenow": which === "start" ? start : end,
+    "aria-valuetext": fmtTrimSec(which === "start" ? start : end),
+    onPointerDown: down(which),
+    onPointerMove: move(which),
+    onPointerUp: up(which),
+    onPointerCancel: up(which),
+    onLostPointerCapture: up(which),
+    onKeyDown: key(which),
+  });
+  return (
+    <div style={{ marginTop: 5, padding: "0 12px" }}>
+      <div ref={barRef} style={{ position: "relative", height: 46, background: NB.dark, border: nbBorder, boxSizing: "content-box", touchAction: "pan-y" }}>
+        <div style={{ position: "absolute", inset: 0, display: "flex", overflow: "hidden", pointerEvents: "none" }}>
+          {frames.map((src, k) => (
+            <img key={k} src={src} alt="" draggable={false} style={{ flex: "1 1 0", width: 0, minWidth: 0, height: "100%", objectFit: "cover", display: "block", pointerEvents: "none" }} />
+          ))}
+        </div>
+        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${pct(start)}%`, background: "rgba(0,0,0,0.66)", pointerEvents: "none" }} />
+        <div style={{ position: "absolute", left: `${pct(end)}%`, right: 0, top: 0, bottom: 0, background: "rgba(0,0,0,0.66)", pointerEvents: "none" }} />
+        <div style={{ position: "absolute", top: 0, bottom: 0, left: `${pct(start)}%`, width: `${Math.max(0, pct(end) - pct(start))}%`, borderTop: "3px solid #FFD400", borderBottom: "3px solid #FFD400", boxSizing: "border-box", pointerEvents: "none" }} />
+        <div {...common("start")} style={handleStyle(start)}>◀</div>
+        <div {...common("end")} style={handleStyle(end)}>▶</div>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", fontFamily: F.mono, fontSize: 9, fontWeight: 700, marginTop: 3 }}>
+        <span>start {fmtTrimSec(start)}</span>
+        <span>✂ {fmtTrimSec(Math.max(0, end - start))}</span>
+        <span>end {fmtTrimSec(end)}</span>
+      </div>
+    </div>
+  );
+}
+
+// Waits until a preview <video> has a picture, then jumps it to `t`. Does nothing for a screenshot.
+async function parkAt(video, t, isVideo) {
+  if (!isVideo) return;
+  if (!video) throw new Error("preview player missing");
+  await waitMediaReady(video, 8000);
+  await new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; clearTimeout(tm); video.removeEventListener("seeked", fin); resolve(); };
+    const tm = setTimeout(fin, 1500);
+    if (Math.abs(video.currentTime - t) < 0.02 && video.readyState >= 2) { fin(); return; }
+    video.addEventListener("seeked", fin);
+    try { video.currentTime = t; } catch (e) { fin(); }
+  });
+}
+
+// Small player that shows one cut: the last second of a clip, then the first second of the next clip,
+// with the fade through black (or the hard cut) that the sheet has picked. Picture is the plain clip frame.
+function CutPreview({ entries, cutIndex, trims, fade, onClose }) {
+  useBackLayer(true, onClose);
+  const leftE = entries[cutIndex - 1];
+  const rightE = entries[cutIndex];
+  const L = useMemo(() => entryWindow(leftE, trims), [leftE, trims]);
+  const R = useMemo(() => entryWindow(rightE, trims), [rightE, trims]);
+  const preLen = Math.min(1, L.win);
+  const postLen = Math.min(1, R.win);
+  const total = preLen + postLen;
+  const fadeOutLen = fade ? Math.min(FADE_SECONDS, L.win / 2) : 0;
+  const fadeInLen = fade ? Math.min(FADE_SECONDS, R.win / 2) : 0;
+  const leftFrom = Math.max(L.start, L.end - preLen);
+  const rightFrom = R.start;
+  const secText = fmtTrimSec;
+
+  const [leftSrc, setLeftSrc] = useState(null);
+  const [rightSrc, setRightSrc] = useState(null);
+  const [phase, setPhase] = useState("loading"); // loading | playing | ended | error
+  const [runId, setRunId] = useState(0);
+  const [shown, setShown] = useState("left");
+  const [errMsg, setErrMsg] = useState("");
+  const leftRef = useRef(null);
+  const rightRef = useRef(null);
+  const blackRef = useRef(null);
+
+  // 1. Read both clips from the phone.
+  useEffect(() => {
+    let alive = true;
+    const urls = [];
+    setPhase("loading");
+    setErrMsg("");
+    setLeftSrc(null);
+    setRightSrc(null);
+    (async () => {
+      try {
+        for (const [i, side] of [[0, L], [1, R]]) {
+          if (side.kind === "video") {
+            const blob = await getClipBlob(side.scene.id);
+            if (!alive) return;
+            if (!blob) throw new Error(`Clip ${cutIndex + i} has no video file on this phone any more.`);
+            const u = URL.createObjectURL(blob);
+            urls.push(u);
+            if (i === 0) setLeftSrc(u); else setRightSrc(u);
+          } else if (i === 0) setLeftSrc(side.scene.thumb || "");
+          else setRightSrc(side.scene.thumb || "");
+        }
+      } catch (e) {
+        if (alive) { setErrMsg(e && e.message ? e.message : "Couldn't open these clips."); setPhase("error"); }
+      }
+    })();
+    return () => { alive = false; urls.forEach((u) => URL.revokeObjectURL(u)); };
+  }, [cutIndex]);
+
+  // 2. Wait for both players, then park them on their cut frames.
+  useEffect(() => {
+    if (phase !== "loading" || leftSrc == null || rightSrc == null) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        await Promise.all([
+          parkAt(leftRef.current, leftFrom, L.kind === "video"),
+          parkAt(rightRef.current, rightFrom, R.kind === "video"),
+        ]);
+        if (alive) { setRunId((n) => n + 1); setPhase("playing"); }
+      } catch (e) {
+        if (alive) { setErrMsg("Couldn't get the cut ready on this phone. Close this preview and try again."); setPhase("error"); }
+      }
+    })();
+    return () => { alive = false; };
+  }, [phase, leftSrc, rightSrc]);
+
+  // 3. Play. The left clip runs up to the cut and goes to black; the right clip starts on its first
+  // frame and comes out of black. Sound follows the same fade. With fades off it is a hard switch.
+  useEffect(() => {
+    if (phase !== "playing") return undefined;
+    let raf = 0;
+    let stopped = false;
+    let switched = false;
+    let cur = "left";
+    const startT = performance.now();
+    const ov = blackRef.current;
+    const setOv = (a) => { if (ov) ov.style.opacity = String(Math.min(1, Math.max(0, a))); };
+    const lv = L.kind === "video" ? leftRef.current : null;
+    const rv = R.kind === "video" ? rightRef.current : null;
+    const startVideo = (v, t) => {
+      if (!v) return;
+      try { v.pause(); } catch (e) { /* ignore */ }
+      try { v.currentTime = t; } catch (e) { /* ignore */ }
+      v.volume = 1;
+      v.muted = false;
+      const p = v.play();
+      if (p && p.catch) p.catch(() => { v.muted = true; try { v.play().catch(() => {}); } catch (e) { /* ignore */ } });
+    };
+    setShown("left");
+    setOv(0);
+    startVideo(lv, leftFrom);
+    const tick = () => {
+      if (stopped) return;
+      const t = (performance.now() - startT) / 1000;
+      if (t < preLen) {
+        if (cur !== "left") { cur = "left"; setShown("left"); }
+        let a = 0;
+        if (fadeOutLen > 0 && t > preLen - fadeOutLen) a = (t - (preLen - fadeOutLen)) / fadeOutLen;
+        a = Math.min(1, Math.max(0, a));
+        setOv(a);
+        if (lv) lv.volume = 1 - a;
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      if (!switched) {
+        switched = true;
+        cur = "right";
+        setShown("right");
+        if (lv) { try { lv.pause(); } catch (e) { /* ignore */ } }
+        startVideo(rv, rightFrom);
+      }
+      const lt = t - preLen;
+      let a = 0;
+      if (fadeInLen > 0 && lt < fadeInLen) a = 1 - lt / fadeInLen;
+      a = Math.min(1, Math.max(0, a));
+      setOv(a);
+      if (rv) rv.volume = 1 - a;
+      if (t >= total) {
+        if (lv) { try { lv.pause(); } catch (e) { /* ignore */ } }
+        if (rv) { try { rv.pause(); } catch (e) { /* ignore */ } }
+        setPhase("ended");
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      if (lv) { try { lv.pause(); } catch (e) { /* ignore */ } }
+      if (rv) { try { rv.pause(); } catch (e) { /* ignore */ } }
+    };
+  }, [phase, runId]);
+
+  const replay = () => {
+    if (phase === "loading" || phase === "error") return;
+    if (L.kind === "video" && leftRef.current) { try { leftRef.current.pause(); leftRef.current.currentTime = leftFrom; } catch (e) { /* ignore */ } }
+    if (R.kind === "video" && rightRef.current) { try { rightRef.current.pause(); rightRef.current.currentTime = rightFrom; } catch (e) { /* ignore */ } }
+    setRunId((n) => n + 1);
+    setPhase("playing");
+  };
+
+  const layer = { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", background: "#000", display: "block" };
+  const busy = phase === "loading" || phase === "error";
+  return createPortal(
+    <div style={{ position: "fixed", inset: 0, zIndex: 960, background: "rgba(8,8,10,0.95)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, padding: "16px 14px calc(16px + env(safe-area-inset-bottom, 0px))", boxSizing: "border-box" }}>
+      <div style={{ fontFamily: F.display, fontSize: 20, letterSpacing: 0.5, color: "#FAF9F5", textAlign: "center" }}>CUT · CLIP {cutIndex} → CLIP {cutIndex + 1}</div>
+      <div style={{ position: "relative", width: "min(360px, 100%)", height: "min(50vh, 440px)", border: "3px solid #FFD400", boxShadow: "4px 4px 0 #000000", background: "#000", overflow: "hidden", flex: "0 1 auto" }}>
+        {L.kind === "video" ? (
+          <video ref={leftRef} src={leftSrc || undefined} playsInline preload="auto" style={{ ...layer, opacity: shown === "left" ? 1 : 0 }} />
+        ) : (
+          <img src={leftSrc || L.scene.thumb || ""} alt="" style={{ ...layer, opacity: shown === "left" ? 1 : 0 }} />
+        )}
+        {R.kind === "video" ? (
+          <video ref={rightRef} src={rightSrc || undefined} playsInline preload="auto" style={{ ...layer, opacity: shown === "right" ? 1 : 0 }} />
+        ) : (
+          <img src={rightSrc || R.scene.thumb || ""} alt="" style={{ ...layer, opacity: shown === "right" ? 1 : 0 }} />
+        )}
+        <div ref={blackRef} style={{ position: "absolute", inset: 0, background: "#000", opacity: 0, pointerEvents: "none" }} />
+        {busy && (
+          <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, boxSizing: "border-box", textAlign: "center", color: "#FAF9F5", fontFamily: F.mono, fontSize: 12, background: "#0a0a0c" }}>
+            {phase === "error" ? errMsg : "Getting the cut ready…"}
+          </div>
+        )}
+        <div style={{ position: "absolute", left: 0, top: 0, background: "rgba(0,0,0,0.72)", color: "#FFFFFF", fontFamily: F.mono, fontSize: 10, fontWeight: 700, padding: "2px 6px" }}>
+          Last {secText(preLen)} of clip {cutIndex} → first {secText(postLen)} of clip {cutIndex + 1}
+        </div>
+      </div>
+      <div style={{ maxWidth: 360, textAlign: "center", fontFamily: F.mono, fontSize: 11, lineHeight: 1.5, color: "#FAF9F5", opacity: 0.85 }}>
+        {fade ? `Fade through black at the cut (${secText(Math.max(fadeOutLen, fadeInLen))}).` : "Hard cut: no fade."} Plain clip picture; the card frame is added on export when Style is Card frame.
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        <button className="sv-btn" onClick={replay} disabled={busy} style={{ ...btn(NB.yellow), opacity: busy ? 0.5 : 1 }}>▶ PLAY AGAIN</button>
+        <button className="sv-btn" onClick={onClose} style={btn()}>CLOSE</button>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 // Small two-way choice button used by the combine sheet (fade / hard cut, card / plain).
 function CombineChoice({ label, active, onClick }) {
   return (
@@ -2553,12 +3005,24 @@ function CombineChoice({ label, active, onClick }) {
 // trim each clip, and pick fades at the cuts and the card-frame or plain (no card) look.
 function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, onFade, onPlain, onClose, onMove, onRemove, onStart }) {
   const canStart = plan.ok && entries.length >= 2;
-  const secText = (sec) => {
-    const s = Math.max(0, Math.round(sec * 10) / 10);
-    return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
-  };
+  const secText = fmtTrimSec;
+  const [peek, setPeek] = useState(null); // { id, at, label }: frame shown in the preview box while a handle moves
+  const [cutAt, setCutAt] = useState(null); // index of the right clip of the cut being previewed
+  const firstVid = entries.find((e) => e.kind === "video" && typeof e.dur === "number" && e.dur > 0) || null;
+  const peekEntry = (peek && entries.find((e) => e.scene.id === peek.id && e.kind === "video")) || firstVid;
+  const peekIdx = peekEntry ? entries.indexOf(peekEntry) : -1;
+  const peekWin = peekEntry ? entryWindow(peekEntry, trims) : null;
+  const peekFresh = !!(peek && peekEntry && peek.id === peekEntry.scene.id);
+  const peekAt = peekFresh ? peek.at : peekWin ? peekWin.start : 0;
+  const cutIdx = cutAt != null && entries[cutAt - 1] && entries[cutAt] ? cutAt : null;
   return (
     <Sheet title="COMBINE CLIPS" onClose={onClose} z={930}>
+      {peekEntry && (
+        <div style={{ position: "sticky", top: 0, zIndex: 6, background: C.paper, margin: "0 -16px 10px", padding: "0 16px 8px", borderBottom: "2px solid rgba(0,0,0,0.12)" }}>
+          <ClipFramePreview scene={peekEntry.scene} at={peekAt} caption={`Clip ${peekIdx + 1} · ${peekFresh && peek.label ? peek.label + " " : ""}${secText(peekAt)}`} />
+          <div style={{ fontFamily: F.mono, fontSize: 10, opacity: 0.7, marginTop: 4 }}>Drag a yellow trim handle and this picture jumps to that frame.</div>
+        </div>
+      )}
       <div style={{ fontFamily: F.mono, fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
         {fade ? "They play in this order with a short fade at each cut." : "They play in this order with a hard cut."}{" "}
         {plain ? "Plain video has no card, no title and no comment." : "Each clip keeps its own card text: title, episode, comment and mood."}
@@ -2568,11 +3032,7 @@ function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, on
           const sc = e.scene;
           const mood = moodOnScene(sc);
           const vid = e.kind === "video";
-          const full = vid && typeof e.dur === "number" && e.dur > 0 ? Math.round(e.dur * 10) / 10 : 0;
-          const tr = trims[sc.id] || {};
-          const start = Math.min(Math.max(0, typeof tr.start === "number" ? tr.start : 0), Math.max(0, full - MIN_CLIP_SECONDS));
-          const end = Math.min(full, Math.max(typeof tr.end === "number" ? tr.end : full, start + MIN_CLIP_SECONDS));
-          const win = Math.max(0, end - start);
+          const { full, start, end, win } = entryWindow(e, trims);
           const trimmedOn = full > 0 && (start > 0.001 || end < full - 0.001);
           return (
             <div key={sc.id} style={{ display: "flex", gap: 8, alignItems: "stretch", border: nbBorder, background: "#fff", boxShadow: nbShadow(2), padding: 8 }}>
@@ -2600,32 +3060,17 @@ function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, on
                 {full > MIN_CLIP_SECONDS + 0.05 && (
                   <div style={{ marginTop: 4 }}>
                     <div style={{ fontFamily: F.mono, fontSize: 10, fontWeight: 700 }}>
-                      {trimmedOn ? `✂ ${secText(start)} to ${secText(end)} (${secText(win)})` : "✂ Full clip"}
+                      {trimmedOn ? `✂ ${secText(start)} to ${secText(end)} (${secText(win)})` : "✂ Full clip · drag the yellow handles"}
                     </div>
-                    <input
-                      type="range"
-                      aria-label={`Trim start of clip ${i + 1}`}
-                      min={0}
-                      max={Math.max(0, full - MIN_CLIP_SECONDS)}
-                      step={0.1}
-                      value={start}
-                      onChange={(ev) => onTrim(sc.id, { start: Math.min(Number(ev.target.value), Math.max(0, end - MIN_CLIP_SECONDS)), end })}
-                      style={{ width: "100%", display: "block", margin: 0, accentColor: "#111111" }}
+                    <ClipTrimBar
+                      sceneId={sc.id}
+                      full={full}
+                      start={start}
+                      end={end}
+                      index={i}
+                      onTrim={(tr_) => onTrim(sc.id, tr_)}
+                      onPeek={(at, label) => setPeek({ id: sc.id, at, label })}
                     />
-                    <input
-                      type="range"
-                      aria-label={`Trim end of clip ${i + 1}`}
-                      min={MIN_CLIP_SECONDS}
-                      max={full}
-                      step={0.1}
-                      value={end}
-                      onChange={(ev) => onTrim(sc.id, { start, end: Math.min(full, Math.max(Number(ev.target.value), start + MIN_CLIP_SECONDS)) })}
-                      style={{ width: "100%", display: "block", margin: 0, accentColor: "#111111" }}
-                    />
-                    <div style={{ display: "flex", justifyContent: "space-between", fontFamily: F.mono, fontSize: 9, opacity: 0.65 }}>
-                      <span>start {secText(start)}</span>
-                      <span>end {secText(end)}</span>
-                    </div>
                   </div>
                 )}
               </div>
@@ -2638,6 +3083,21 @@ function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, on
           );
         })}
       </div>
+      {entries.length > 1 && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ fontFamily: F.mono, fontSize: 11, fontWeight: 700, marginBottom: 5 }}>PREVIEW A CUT</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {entries.slice(1).map((e, k) => {
+              const n = k + 1; // cut between clip n and clip n+1
+              return (
+                <button key={e.scene.id} type="button" className="sv-btn" aria-label={`Play cut before clip ${n + 1}`} onClick={() => setCutAt(n)} style={{ padding: "6px 10px", border: nbBorder, borderRadius: 2, background: NB.paper, color: NB.ink, boxShadow: nbShadow(2), fontFamily: F.mono, fontWeight: 700, fontSize: 11, cursor: "pointer" }}>
+                  ▶ {n}→{n + 1}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <div style={{ fontFamily: F.mono, fontSize: 11, fontWeight: 700, width: 52, flex: "0 0 auto" }}>At cuts</div>
@@ -2654,12 +3114,13 @@ function CombineSheet({ entries, showTitle, plan, trims, fade, plain, onTrim, on
         {plan.total > 0 && <div>Total length: <b>{fmtDuration(Math.round(plan.total)) || `${Math.round(plan.total)}s`}</b> (limit {fmtDuration(COMBINE_MAX_SECONDS)})</div>}
         {!plan.ok && plan.errors.map((er, i) => <div key={i} style={{ color: "#C62828", marginTop: 4 }}>⚠ {er}</div>)}
         {fade && <div style={{ opacity: 0.7, marginTop: 4 }}>Each fade takes {FADE_SECONDS} seconds and goes through black. The sound fades with the picture.</div>}
-        <div style={{ opacity: 0.7, marginTop: 4 }}>Screenshots stay on screen for {STILL_SECONDS} seconds. Fades and trims show in the preview after it renders. Keep this screen open.</div>
+        <div style={{ opacity: 0.7, marginTop: 4 }}>Screenshots stay on screen for {STILL_SECONDS} seconds. Use "Preview a cut" to check the fade or hard cut before you combine. Keep this screen open while it renders.</div>
       </div>
       <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 14 }}>
         <button className="sv-btn" onClick={onClose} style={btn()}>CANCEL</button>
         <button className="sv-btn" onClick={onStart} disabled={!canStart} style={{ ...btn(C.yellow), opacity: canStart ? 1 : 0.45 }}>🎬 COMBINE</button>
       </div>
+      {cutIdx != null && <CutPreview entries={entries} cutIndex={cutIdx} trims={trims} fade={fade} onClose={() => setCutAt(null)} />}
     </Sheet>
   );
 }
