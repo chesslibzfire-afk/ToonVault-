@@ -1780,6 +1780,8 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
   const [framed, setFramed] = useState(null); // { url, file } once the story video is ready
   const [clipMode, setClipMode] = useState("full"); // full | ig15 | ig15_part2
   const [realDur, setRealDur] = useState(0); // the clip's true length, measured here (the saved one can be missing)
+  const [trim, setTrim] = useState(null); // { start, end } in seconds of the clip file; null = whole clip
+  const [peek, setPeek] = useState(null); // { at, label }: frame shown above the trim bar while a handle moves
 
   useEffect(() => {
     store.get("sv:theme2").then((v) => {
@@ -1877,6 +1879,8 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
   useEffect(() => {
     if (!isVideo) return undefined;
     let alive = true;
+    setTrim(null);
+    setPeek(null);
     getClipBlob(scene.id).then((b) => {
       if (!alive) return;
       setClipReady(!!b);
@@ -1923,8 +1927,10 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
         setClipReady(false);
         setMsg("The clip file isn't stored on this phone any more.");
       } else {
-        const startOffset = mode === "ig15_part2" ? 15 : 0;
-        const maxSeconds = mode === "full" ? 600 : 15;
+        // The trim handles pick the window inside the clip; LENGTH then picks which part of that window goes in.
+        const startOffset = tStart + (mode === "ig15_part2" ? 15 : 0);
+        const maxSeconds = mode === "full" ? Math.min(Math.max(inner, MIN_CLIP_SECONDS), 600) : mode === "ig15" ? Math.min(15, Math.max(inner, MIN_CLIP_SECONDS)) : Math.min(15, Math.max(inner - 15, MIN_CLIP_SECONDS));
+        const capHit = mode === "full" && inner > 600.25;
         const res = await renderFramedStoryVideo(cardScene, blob, { title, comment: draftRef.current, emojiOnly: captionMode === "emoji", mood, episodeTag, theme, crop, startOffset, maxSeconds, onProgress: (p, t, total) => { if (!aliveRef.current) return; setRenderPct(p); if (total) setRenderInfo({ t, total }); }, signal: ac.signal });
 
         if (!aliveRef.current || ac.signal.aborted) return;
@@ -1934,7 +1940,7 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
         framedUrlRef.current = url;
         setFramed({ url, file });
         const notes = [];
-        if (res.trimmed) notes.push("Clips longer than 10 minutes are trimmed to the first 10 minutes.");
+        if (capHit) notes.push("Clips longer than 10 minutes are trimmed to the first 10 minutes.");
         if (res.ext === ".webm") notes.push("This phone recorded a WebM file. Instagram may not accept WebM; if it fails, share the story image instead.");
         setMsg([`Ready: a ${fmtDuration(res.seconds) || res.seconds + "s"} video.`, ...notes].join(" "));
       }
@@ -1988,13 +1994,20 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
   useBackLayer(true, close);
 
   const dur = realDur || scene.duration || 0;
+  const full = dur > 0 ? Math.round(dur * 10) / 10 : 0;
+  const trimmedOn = !!(trim && full > 0 && (trim.start > 0.001 || trim.end < full - 0.001));
+  const tStart = Math.min(Math.max(0, trim && typeof trim.start === "number" ? trim.start : 0), Math.max(0, full - MIN_CLIP_SECONDS));
+  const tEnd = full > 0 ? Math.min(full, Math.max(trim && typeof trim.end === "number" ? trim.end : full, tStart + MIN_CLIP_SECONDS)) : 0;
+  const trimWin = Math.max(0, tEnd - tStart);
+  const inner = full > 0 ? trimWin : dur; // length the LENGTH tabs work on
+  const showTrim = isVideo && clipReady && !framed && full > MIN_CLIP_SECONDS + 0.05;
   const lengthOpts = [
     { id: "ig15", label: "15s · Pt 1" },
-    ...(dur > 15.5 ? [{ id: "ig15_part2", label: "15s · Pt 2" }] : []),
+    ...(inner > 15.5 ? [{ id: "ig15_part2", label: "15s · Pt 2" }] : []),
     { id: "full", label: "Full clip" },
   ];
   const mode = lengthOpts.some((o) => o.id === clipMode) ? clipMode : "full";
-  const outSeconds = !dur ? 0 : mode === "full" ? Math.min(dur, 600) : mode === "ig15" ? Math.min(15, dur) : Math.min(15, Math.max(0, dur - 15));
+  const outSeconds = !inner ? 0 : mode === "full" ? Math.min(inner, 600) : mode === "ig15" ? Math.min(15, inner) : Math.min(15, Math.max(0, inner - 15));
 
   return createPortal(
     <div style={{ position: "fixed", inset: 0, zIndex: 940, background: "#0d0d10", color: "#FAF9F5", display: "flex", flexDirection: "column", paddingTop: "env(safe-area-inset-top, 0px)", boxSizing: "border-box" }}>
@@ -2107,6 +2120,28 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
               <div style={{ fontFamily: F.mono, fontSize: 11, opacity: 0.7, marginTop: 6, lineHeight: 1.4 }}>Auto cuts off black bars. Zoom also trims the edges, handy for a stray timestamp or avatar.</div>
             </div>
 
+            {showTrim && (
+              <div>
+                <ShareLabel>TRIM</ShareLabel>
+                <ClipFramePreview scene={scene} at={peek ? peek.at : tStart} caption={`Clip · ${peek && peek.label ? peek.label + " " : ""}${fmtTrimSec(peek ? peek.at : tStart)}`} />
+                <div style={{ fontFamily: F.mono, fontSize: 10, fontWeight: 700, marginTop: 8 }}>
+                  {trimmedOn ? `✂ ${fmtTrimSec(tStart)} to ${fmtTrimSec(tEnd)} (${fmtTrimSec(trimWin)})` : "✂ Full clip · drag the yellow handles"}
+                </div>
+                <ClipTrimBar
+                  sceneId={scene.id}
+                  full={full}
+                  start={tStart}
+                  end={tEnd}
+                  index={0}
+                  onTrim={(tr_) => { setTrim({ start: tr_.start, end: tr_.end }); setFramed(null); }}
+                  onPeek={(at, label) => setPeek({ at, label })}
+                />
+                <div style={{ fontFamily: F.mono, fontSize: 11, opacity: 0.7, marginTop: 6, lineHeight: 1.4 }}>
+                  Drag a yellow handle to cut the start or end. "Share clip" uses this trim. "Send the original clip" still sends the whole file.
+                </div>
+              </div>
+            )}
+
             {isVideo && clipReady && !framed && (
               <div>
                 <ShareLabel>LENGTH</ShareLabel>
@@ -2121,8 +2156,8 @@ function ShareModal({ scene, show, onClose, onMood = () => {}, onAddMood = () =>
                   })}
                 </div>
                 <div style={{ fontFamily: F.mono, fontSize: 11, opacity: 0.8, marginTop: 6, lineHeight: 1.4 }}>
-                  {dur ? `Clip is ${fmtDuration(dur)}. This makes a ${fmtDuration(outSeconds) || Math.round(outSeconds) + "s"} video.` : "Checking the clip's length…"}
-                  {mode === "full" && dur > 45 ? " Rendering takes about as long as the clip." : ""}
+                  {inner ? `${trimmedOn ? `Trimmed clip is ${fmtTrimSec(inner)} of ${fmtTrimSec(full)}.` : `Clip is ${fmtDuration(dur)}.`} This makes a ${fmtDuration(outSeconds) || Math.round(outSeconds) + "s"} video.` : "Checking the clip's length…"}
+                  {mode === "full" && outSeconds > 45 ? " Rendering takes about as long as the clip." : ""}
                 </div>
               </div>
             )}
