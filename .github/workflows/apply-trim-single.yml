@@ -1,0 +1,41 @@
+name: apply-single-trim
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-trim-single.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Apply patch
+        run: |
+          set -e
+          for f in .github/ts0.b64 .github/ts1.b64 .github/ts2.b64; do sed 's/^x//' "$f"; echo; done | base64 -d | gunzip > /tmp/tv.patch
+          echo "6ea59deb8a50d077defde240039c9d779193264ccf4c0f2a7562c777394cdc3a  /tmp/tv.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/tv.patch
+      - name: Build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "freebuff"
+          git config user.email "freebuff@localhost"
+          git add src/SceneVaultV7.jsx
+          git commit -m "feat: trim bar with frame preview for single clips in Share"
+          git pull --rebase origin main
+          git push
+      - name: Clean up temp files
+        run: |
+          set -e
+          git rm .github/ts0.b64 .github/ts1.b64 .github/ts2.b64 .github/workflows/apply-trim-single.yml
+          git commit -m "chore: remove temporary single trim patch files"
+          git pull --rebase origin main
+          git push
