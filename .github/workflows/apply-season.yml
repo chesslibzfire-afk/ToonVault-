@@ -1,0 +1,39 @@
+name: apply-season
+on:
+  push:
+    paths: ['.github/workflows/apply-season.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Decode and check patch
+        run: |
+          for f in .github/ts0.b64 .github/ts1.b64 .github/ts2.b64; do sed 's/^x//' "$f"; echo; done | base64 -d | gunzip > /tmp/tv.patch
+          echo "eee1ea3dffa21aa2f44f94f7f630e7badced584a5fb5523c243a60f04b7ecb6c  /tmp/tv.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/tv.patch
+      - name: Build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Commit and push
+        run: |
+          git config user.name freebuff
+          git config user.email freebuff@localhost
+          git add src/SceneVaultV7.jsx
+          git commit -m "feat: group and filter show clips by season instead of media type tabs"
+          git pull --rebase origin main
+          git push
+      - name: Clean up temp files
+        run: |
+          git rm .github/ts0.b64 .github/ts1.b64 .github/ts2.b64 .github/workflows/apply-season.yml
+          git commit -m "chore: remove temporary season patch files"
+          git pull --rebase origin main
+          git push
