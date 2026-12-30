@@ -2318,24 +2318,36 @@ function ShowPill({ selected, onClick, name, count, children }) {
   );
 }
 
-function SegmentedTabs({ value, onChange }) {
-  const tabs = [["all", "All"], ["video", "Clips"], ["image", "Shots"], ["cards", "Cards"]];
+function SeasonPills({ groups, active, onPick }) {
+  const total = groups.reduce((n, g) => n + g.scenes.length, 0);
+  const items = [["all", "ALL", total], ...groups.map((g) => [g.s === null ? "none" : g.s, g.s === null ? "NO SEASON" : `S${g.s}`, g.scenes.length])];
   return (
-    <div role="tablist" aria-label="Filter scenes" style={{ display: "flex", border: nbBorder, borderRadius: 2, boxShadow: nbShadow(3), background: NB.dark, marginBottom: 10 }}>
-      {tabs.map(([id, label], i) => {
-        const on = value === id;
+    <div className="sv-shelf" role="tablist" aria-label="Filter by season" style={{ display: "flex", gap: 10, overflowX: "auto", padding: "2px 8px 6px 2px", marginBottom: 2, scrollbarWidth: "none", WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
+      {items.map(([id, label, n]) => {
+        const on = active === id;
         return (
           <button
             key={id}
             role="tab"
             aria-selected={on}
-            onClick={() => onChange(id)}
-            style={{ flex: 1, height: 36, border: "none", borderLeft: i ? nbBorder : "none", borderRadius: 0, background: on ? NB.yellow : NB.dark, color: on ? NB.onYellow : "#ffffff", fontFamily: F.display, fontSize: 14, letterSpacing: 0.5, fontWeight: 700, cursor: "pointer", padding: 0 }}
+            className="sv-btn"
+            onClick={() => onPick(id)}
+            style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 10px", border: nbBorder, borderRadius: 2, background: on ? NB.yellow : NB.dark, color: on ? NB.onYellow : "#ffffff", boxShadow: nbShadow(3), fontFamily: F.display, fontSize: 14, letterSpacing: 0.3, cursor: "pointer", whiteSpace: "nowrap" }}
           >
             {label}
+            <span style={{ border: `2px solid ${on ? NB.ink : "#ffffff"}`, padding: "0 5px", fontFamily: F.mono, fontWeight: 700, fontSize: 11, lineHeight: "15px" }}>{n}</span>
           </button>
         );
       })}
+    </div>
+  );
+}
+
+function SeasonHeader({ label, count }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "5px 10px", margin: "4px 0 10px", background: NB.dark, color: "#ffffff", border: nbBorder, boxShadow: nbShadow(2), fontFamily: F.display, fontSize: 15, letterSpacing: 0.5 }}>
+      <span>{label}</span>
+      <span style={{ background: NB.yellow, color: NB.onYellow, border: nbBorder, padding: "0 6px", fontFamily: F.mono, fontWeight: 700, fontSize: 11, lineHeight: "18px" }}>{count}</span>
     </div>
   );
 }
@@ -3354,7 +3366,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const [scenes, setScenes] = useState([]);
   const [pending, setPending] = useState([]);
   const [filter, setFilter] = useState("all");
-  const [mediaFilter, setMediaFilter] = useState("all"); // all | video | image
+  const [seasonFilter, setSeasonFilter] = useState("all"); // all | none | season number
   const [moodFilter, setMoodFilter] = useState(null);
   const [moodsVer, setMoodsVer] = useState(0); // bumps when the mood list changes so everything redraws
   const [moodEditor, setMoodEditor] = useState(false);
@@ -3863,14 +3875,8 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     () =>
       [...scenes]
         .filter((s) => filter === "all" || s.showId === filter)
-        .filter((s) => {
-          if (mediaFilter === "all") return true;
-          if (mediaFilter === "cards") return !!(s.note || s.mood || s.episode);
-          const isVid = s.mediaType === "video" || s.kind === "video";
-          return mediaFilter === "video" ? isVid : !isVid;
-        })
         .sort((a, b) => b.ts - a.ts),
-    [scenes, filter, mediaFilter]
+    [scenes, filter]
   );
 
   // ---- clips whose video file is missing (e.g. after a reinstall) + bulk restore ----
@@ -3926,7 +3932,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   };
 
   const matchMood = (sc) => !moodFilter || sc.mood === moodFilter;
-  const shownCards = visible.filter(matchMood);
   const openViewer = (sc) => setViewerId(sc.id);
 
   // ---- two levels: show folders (filter "all") and inside one show (filter = show id, or "none" for unsorted) ----
@@ -3939,13 +3944,31 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   useEffect(() => {
     if (!inShow) { setSelecting(false); setSelected([]); }
   }, [inShow]);
+  useEffect(() => { setSeasonFilter("all"); }, [filter]);
   const openFolder = (id) => {
     resetSelect();
     setFilter(id);
-    setMediaFilter("all");
+    setSeasonFilter("all");
     setMoodFilter(null);
     window.scrollTo && window.scrollTo(0, 0);
   };
+  // seasons used inside a show: S1, S2, ... and the scenes with no season tag (null)
+  const seasonOf = (sc) => { const p = parseEpisodeTag(sc.episode); return p ? p.s : null; };
+  const seasonGroups = useMemo(() => {
+    if (!inShow) return [];
+    const map = new Map();
+    visible.forEach((sc) => {
+      const s = seasonOf(sc);
+      if (!map.has(s)) map.set(s, []);
+      map.get(s).push(sc);
+    });
+    const keys = [...map.keys()].sort((a, b) => (a === null ? 1 : b === null ? -1 : a - b));
+    return keys.map((s) => ({ s, scenes: map.get(s) }));
+  }, [visible, inShow]);
+  const multiSeason = seasonGroups.length > 1;
+  const activeSeason = seasonFilter === "all" || seasonGroups.some((g) => (g.s === null ? "none" : g.s) === seasonFilter) ? seasonFilter : "all";
+  const seasonScenes = activeSeason === "all" ? visible : visible.filter((sc) => (activeSeason === "none" ? seasonOf(sc) === null : seasonOf(sc) === activeSeason));
+  const shownCards = seasonScenes.filter(matchMood);
   const [genre, setGenre] = useState("ALL"); // ALL | COMEDY | ACTION | FANTASY | RECENT
   const [metaByShow, setMetaByShow] = useState({}); // showId -> TMDb meta (genres) once known
   useEffect(() => {
@@ -3978,6 +4001,22 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     ensureSeasonTitles(tmdbKey, sh, [...seasonsUsed]).then((changed) => { if (alive && changed) setTitlesVer((v) => v + 1); });
     return () => { alive = false; };
   }, [inShow, filter, scenes, tmdbKey]);
+  const renderCards = (list) => (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, paddingBottom: 96 }}>
+      {list.map((sc) => (
+        <SceneCard
+          key={sc.id}
+          scene={sc}
+          show={showById(sc.showId)}
+          label={epLabel(sc, showById(sc.showId))}
+          onOpen={() => openViewer(sc)}
+          selecting={selecting}
+          selected={selected.includes(sc.id)}
+          onToggle={() => toggleSelect(sc)}
+        />
+      ))}
+    </div>
+  );
   const epLabel = (sc, sh) => {
     const p = parseEpisodeTag(sc.episode);
     if (p) {
@@ -4125,31 +4164,29 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
       ) : (
         inShow ? (
         <>
-          {!selecting && <SegmentedTabs value={mediaFilter} onChange={setMediaFilter} />}
-          {!selecting && <MoodStrip scenes={visible} active={moodFilter} onPick={(id) => setMoodFilter((p) => (p === id ? null : id))} onOpenPicker={() => setMoodPickerOpen(true)} />}
-          {visible.length === 0 ? (
+          {!selecting && multiSeason && <SeasonPills groups={seasonGroups} active={activeSeason} onPick={setSeasonFilter} />}
+          {!selecting && <MoodStrip scenes={seasonScenes} active={moodFilter} onPick={(id) => setMoodFilter((p) => (p === id ? null : id))} onOpenPicker={() => setMoodPickerOpen(true)} />}
+          {seasonScenes.length === 0 ? (
             <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>
-              {mediaFilter !== "all"
-                ? mediaFilter === "cards" ? "No decorated scenes here yet. Add a mood, comment or episode." : `No ${mediaFilter === "video" ? "clips" : "shots"} here yet.`
+              {activeSeason !== "all"
+                ? "No scenes in this season yet."
                 : "Nothing saved in this show yet. Tap UPLOAD above to add screenshots and clips straight to it."}
             </div>
           ) : shownCards.length === 0 ? (
             <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>No scenes with that mood yet.</div>
+          ) : activeSeason === "all" && multiSeason ? (
+            seasonGroups.map((g) => {
+              const list = g.scenes.filter(matchMood);
+              if (!list.length) return null;
+              return (
+                <div key={g.s === null ? "none" : g.s}>
+                  <SeasonHeader label={g.s === null ? "NO SEASON" : `SEASON ${g.s}`} count={g.scenes.length} />
+                  {renderCards(list)}
+                </div>
+              );
+            })
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, paddingBottom: 96 }}>
-              {shownCards.map((sc) => (
-                <SceneCard
-                  key={sc.id}
-                  scene={sc}
-                  show={showById(sc.showId)}
-                  label={epLabel(sc, showById(sc.showId))}
-                  onOpen={() => openViewer(sc)}
-                  selecting={selecting}
-                  selected={selected.includes(sc.id)}
-                  onToggle={() => toggleSelect(sc)}
-                />
-              ))}
-            </div>
+            renderCards(shownCards)
           )}
         </>
         ) : (
