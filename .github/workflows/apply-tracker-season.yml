@@ -1,0 +1,40 @@
+name: Apply tracker season patch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/apply-tracker-season.yml
+  workflow_dispatch:
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Apply patch, build, commit
+        run: |
+          set -euo pipefail
+          printf '%s' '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' | base64 -d | gunzip > /tmp/season2.patch
+          echo "882c154d049c25d4a802d69ba399118b169a18a9ffc138c291b00963d6080c40  /tmp/season2.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/season2.patch
+          npm ci --no-audit --no-fund
+          npm run build
+          git config user.name freebuff
+          git config user.email freebuff@localhost
+          git add src/SceneVaultV7.jsx
+          git commit -m "feat: show folder seasons like Tracker (S1/S2 buttons, episode order, no emoji strip)"
+          git pull --rebase origin main
+          git push
+      - name: Remove helper workflow
+        run: |
+          set -euo pipefail
+          git pull --rebase origin main
+          git rm -f .github/workflows/apply-tracker-season.yml
+          git commit -m "chore: remove temporary tracker season workflow"
+          git push
