@@ -2319,11 +2319,10 @@ function ShowPill({ selected, onClick, name, count, children }) {
 }
 
 function SeasonPills({ groups, active, onPick }) {
-  const total = groups.reduce((n, g) => n + g.scenes.length, 0);
-  const items = [["all", "ALL", total], ...groups.map((g) => [g.s === null ? "none" : g.s, g.s === null ? "NO SEASON" : `S${g.s}`, g.scenes.length])];
   return (
-    <div className="sv-shelf" role="tablist" aria-label="Filter by season" style={{ display: "flex", gap: 10, overflowX: "auto", padding: "2px 8px 6px 2px", marginBottom: 2, scrollbarWidth: "none", WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
-      {items.map(([id, label, n]) => {
+    <div className="sv-shelf" role="tablist" aria-label="Filter by season" style={{ display: "flex", gap: 10, overflowX: "auto", padding: "2px 8px 10px 2px", margin: "0 0 10px", scrollbarWidth: "none", WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
+      {groups.map((g) => {
+        const id = g.s === null ? "none" : g.s;
         const on = active === id;
         return (
           <button
@@ -2332,66 +2331,12 @@ function SeasonPills({ groups, active, onPick }) {
             aria-selected={on}
             className="sv-btn"
             onClick={() => onPick(id)}
-            style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 7, height: 38, padding: "0 10px", border: nbBorder, borderRadius: 2, background: on ? NB.yellow : NB.dark, color: on ? NB.onYellow : "#ffffff", boxShadow: nbShadow(3), fontFamily: F.display, fontSize: 14, letterSpacing: 0.3, cursor: "pointer", whiteSpace: "nowrap" }}
+            style={{ flex: "0 0 auto", minWidth: 52, height: 44, padding: "0 14px", border: nbBorder, borderRadius: 2, background: on ? NB.yellow : NB.dark, color: on ? NB.onYellow : "#ffffff", boxShadow: nbShadow(3), fontFamily: F.mono, fontWeight: 700, fontSize: g.s === null ? 13 : 16, cursor: "pointer", whiteSpace: "nowrap" }}
           >
-            {label}
-            <span style={{ border: `2px solid ${on ? NB.ink : "#ffffff"}`, padding: "0 5px", fontFamily: F.mono, fontWeight: 700, fontSize: 11, lineHeight: "15px" }}>{n}</span>
+            {g.s === null ? "NO SEASON" : `S${g.s}`}
           </button>
         );
       })}
-    </div>
-  );
-}
-
-function SeasonHeader({ label, count }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "5px 10px", margin: "4px 0 10px", background: NB.dark, color: "#ffffff", border: nbBorder, boxShadow: nbShadow(2), fontFamily: F.display, fontSize: 15, letterSpacing: 0.5 }}>
-      <span>{label}</span>
-      <span style={{ background: NB.yellow, color: NB.onYellow, border: nbBorder, padding: "0 6px", fontFamily: F.mono, fontWeight: 700, fontSize: 11, lineHeight: "18px" }}>{count}</span>
-    </div>
-  );
-}
-
-function MoodSquare({ mood, count, on, onClick }) {
-  return (
-    <button
-      className="sv-btn"
-      onClick={onClick}
-      aria-label={`${mood.label || mood.icon} (${count})`}
-      aria-pressed={on}
-      title={mood.label || mood.icon}
-      style={{ position: "relative", flex: "0 0 auto", width: 40, height: 40, border: nbBorder, borderRadius: 2, background: on ? NB.yellow : NB.dark, boxShadow: nbShadow(2), fontSize: 20, lineHeight: 1, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0 }}
-    >
-      {mood.icon}
-      <span style={{ position: "absolute", right: -6, top: -7, minWidth: 16, height: 16, padding: "0 3px", boxSizing: "border-box", background: NB.ink, color: "#ffffff", border: "2px solid #ffffff", fontFamily: F.mono, fontWeight: 700, fontSize: 9, lineHeight: "12px", textAlign: "center" }}>{count}</span>
-    </button>
-  );
-}
-
-function MoodStrip({ scenes, active, onPick, onOpenPicker }) {
-  const counts = {};
-  scenes.forEach((s) => { if (s.mood) counts[s.mood] = (counts[s.mood] || 0) + 1; });
-  const list = MOODS.filter((m) => counts[m.id] || active === m.id);
-  const seen = new Set(list.map((m) => m.id));
-  scenes.forEach((s) => {
-    if (s.mood && !seen.has(s.mood)) {
-      const m = moodOnScene(s);
-      if (m) { list.push(m); seen.add(m.id); }
-    }
-  });
-  return (
-    <div className="sv-shelf" style={{ display: "flex", gap: 12, overflowX: "auto", padding: "8px 10px 10px 3px", margin: "0 0 4px", scrollbarWidth: "none", WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
-      {list.map((m) => (
-        <MoodSquare key={m.id} mood={m} count={counts[m.id] || 0} on={active === m.id} onClick={() => onPick(m.id)} />
-      ))}
-      <button
-        className="sv-btn"
-        onClick={onOpenPicker}
-        aria-label="All moods: pick or add a mood"
-        style={{ flex: "0 0 auto", width: 40, height: 40, border: nbBorder, borderRadius: 2, background: NB.paper, color: NB.ink, boxShadow: nbShadow(2), fontFamily: F.display, fontSize: 24, lineHeight: 1, cursor: "pointer", padding: 0 }}
-      >
-        +
-      </button>
     </div>
   );
 }
@@ -3366,14 +3311,12 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   const [scenes, setScenes] = useState([]);
   const [pending, setPending] = useState([]);
   const [filter, setFilter] = useState("all");
-  const [seasonFilter, setSeasonFilter] = useState("all"); // all | none | season number
-  const [moodFilter, setMoodFilter] = useState(null);
+  const [seasonFilter, setSeasonFilter] = useState(null); // null | "none" | season number
   const [moodsVer, setMoodsVer] = useState(0); // bumps when the mood list changes so everything redraws
   const [moodEditor, setMoodEditor] = useState(false);
   const [moodEditorSceneId, setMoodEditorSceneId] = useState(null); // scene for a one-off mood; null = filter mood
   const [epForId, setEpForId] = useState(null);
   const [noteForId, setNoteForId] = useState(null);
-  const [moodPickerOpen, setMoodPickerOpen] = useState(false);
   useEffect(() => {
     loadCustomMoods().then(() => setMoodsVer((v) => v + 1));
   }, []);
@@ -3720,7 +3663,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
       commitScenes(next);
       await Promise.all(affected.map((sc) => store.set(K_SCENE + sc.id, JSON.stringify({ ...sc, mood: null }))));
     }
-    if (moodFilter === id) setMoodFilter(null);
     await saveCustomMoods(MOODS.filter((x) => x.custom && x.id !== id));
     setMoodsVer((v) => v + 1);
   };
@@ -3931,7 +3873,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
     fire(done ? `RESTORED ${done}!` : "NO MATCHES");
   };
 
-  const matchMood = (sc) => !moodFilter || sc.mood === moodFilter;
   const openViewer = (sc) => setViewerId(sc.id);
 
   // ---- two levels: show folders (filter "all") and inside one show (filter = show id, or "none" for unsorted) ----
@@ -3944,16 +3885,25 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
   useEffect(() => {
     if (!inShow) { setSelecting(false); setSelected([]); }
   }, [inShow]);
-  useEffect(() => { setSeasonFilter("all"); }, [filter]);
+  useEffect(() => { setSeasonFilter(null); }, [filter]);
   const openFolder = (id) => {
     resetSelect();
     setFilter(id);
-    setSeasonFilter("all");
-    setMoodFilter(null);
+    setSeasonFilter(null);
     window.scrollTo && window.scrollTo(0, 0);
   };
-  // seasons used inside a show: S1, S2, ... and the scenes with no season tag (null)
+  // seasons inside a show, listed like the Tracker: S1, S2, ... and the scenes with no season tag last
   const seasonOf = (sc) => { const p = parseEpisodeTag(sc.episode); return p ? p.s : null; };
+  const seasonKey = (g) => (g.s === null ? "none" : g.s);
+  // clips in a season follow the episode number (E1, E2, ...); clips with no tag stay newest first
+  const epOrder = (a, b) => {
+    const pa = parseEpisodeTag(a.episode);
+    const pb = parseEpisodeTag(b.episode);
+    if (pa && pb) return pa.s - pb.s || pa.e - pb.e || (a.ts || 0) - (b.ts || 0);
+    if (pa) return -1;
+    if (pb) return 1;
+    return (b.ts || 0) - (a.ts || 0);
+  };
   const seasonGroups = useMemo(() => {
     if (!inShow) return [];
     const map = new Map();
@@ -3963,12 +3913,13 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
       map.get(s).push(sc);
     });
     const keys = [...map.keys()].sort((a, b) => (a === null ? 1 : b === null ? -1 : a - b));
-    return keys.map((s) => ({ s, scenes: map.get(s) }));
+    return keys.map((s) => ({ s, scenes: map.get(s).sort(epOrder) }));
   }, [visible, inShow]);
   const multiSeason = seasonGroups.length > 1;
-  const activeSeason = seasonFilter === "all" || seasonGroups.some((g) => (g.s === null ? "none" : g.s) === seasonFilter) ? seasonFilter : "all";
-  const seasonScenes = activeSeason === "all" ? visible : visible.filter((sc) => (activeSeason === "none" ? seasonOf(sc) === null : seasonOf(sc) === activeSeason));
-  const shownCards = seasonScenes.filter(matchMood);
+  const newest = visible[0];
+  const defaultSeason = multiSeason && newest ? (seasonOf(newest) === null ? "none" : seasonOf(newest)) : "all";
+  const activeSeason = multiSeason && seasonGroups.some((g) => seasonKey(g) === seasonFilter) ? seasonFilter : defaultSeason;
+  const seasonScenes = activeSeason === "all" ? [...visible].sort(epOrder) : (seasonGroups.find((g) => seasonKey(g) === activeSeason)?.scenes || []);
   const [genre, setGenre] = useState("ALL"); // ALL | COMEDY | ACTION | FANTASY | RECENT
   const [metaByShow, setMetaByShow] = useState({}); // showId -> TMDb meta (genres) once known
   useEffect(() => {
@@ -4165,28 +4116,14 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
         inShow ? (
         <>
           {!selecting && multiSeason && <SeasonPills groups={seasonGroups} active={activeSeason} onPick={setSeasonFilter} />}
-          {!selecting && <MoodStrip scenes={seasonScenes} active={moodFilter} onPick={(id) => setMoodFilter((p) => (p === id ? null : id))} onOpenPicker={() => setMoodPickerOpen(true)} />}
           {seasonScenes.length === 0 ? (
             <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>
               {activeSeason !== "all"
                 ? "No scenes in this season yet."
                 : "Nothing saved in this show yet. Tap UPLOAD above to add screenshots and clips straight to it."}
             </div>
-          ) : shownCards.length === 0 ? (
-            <div style={{ fontFamily: F.mono, fontSize: 13, padding: "8px 0" }}>No scenes with that mood yet.</div>
-          ) : activeSeason === "all" && multiSeason ? (
-            seasonGroups.map((g) => {
-              const list = g.scenes.filter(matchMood);
-              if (!list.length) return null;
-              return (
-                <div key={g.s === null ? "none" : g.s}>
-                  <SeasonHeader label={g.s === null ? "NO SEASON" : `SEASON ${g.s}`} count={g.scenes.length} />
-                  {renderCards(list)}
-                </div>
-              );
-            })
           ) : (
-            renderCards(shownCards)
+            renderCards(seasonScenes)
           )}
         </>
         ) : (
@@ -4248,7 +4185,7 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
 
       {viewerId && (
         <Viewer
-          scenes={shownCards}
+          scenes={seasonScenes}
           startId={viewerId}
           showById={showById}
           onClose={() => setViewerId(null)}
@@ -4258,16 +4195,6 @@ export default function SceneVault({ tmdbKey = "", setTmdbKey = () => {}, onBurs
           onAddMood={(sc) => openMoodEditor(sc)}
           onShare={(sc) => setShareFor(sc)}
           onDelete={(sc) => deleteScene(sc)}
-        />
-      )}
-      {moodPickerOpen && (
-        <MoodPicker
-          scenes={visible}
-          active={moodFilter}
-          onPick={(id) => { setMoodFilter((p) => (p === id ? null : id)); setMoodPickerOpen(false); }}
-          onClear={() => { setMoodFilter(null); setMoodPickerOpen(false); }}
-          onNew={() => { setMoodPickerOpen(false); openMoodEditor(null); }}
-          onClose={() => setMoodPickerOpen(false)}
         />
       )}
       {moodEditor && (
