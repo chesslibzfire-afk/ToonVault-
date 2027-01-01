@@ -16,6 +16,12 @@ import { STILL_SECONDS, MIN_CLIP_SECONDS } from "./clipCombine";
 const SIZE_720 = { w: 720, h: 1280, codec: "avc1.42001f", bps: 2500000 };
 const SIZE_1080 = { w: 1080, h: 1920, codec: "avc1.640028", bps: 6000000 };
 
+// Reels export variation: play 1.035x faster and slowly zoom the video window (1.03x -> 1.10x(.
+const REEL_RATE = 1.035;
+const REEL_ZOOM_START = 1.03;
+const REEL_ZOOM_END = 1.10;
+const reelZoom = (p) => REEL_ZOOM_START + (REEL_ZOOM_END - REEL_ZOOM_START) * Math.min(1, Math.max(0, p || 0));
+
 async function pickSizes() {
   if (typeof VideoEncoder === "undefined") return [SIZE_720];
   const ok = await VideoEncoder.isConfigSupported({ codec: SIZE_1080.codec, width: SIZE_1080.w, height: SIZE_1080.h, bitrate: SIZE_1080.bps, framerate: 30 }).catch(() => ({ supported: false }));
@@ -111,12 +117,14 @@ function pickMimeType() {
 
 /* ------------------------------ card layout lives in cardLayout.js ------------------------------ */
 
-function drawFrame(g, staticCanvas, L, video) {
-  drawFrameSrc(g, staticCanvas, L, video, video.videoWidth, video.videoHeight);
+function drawFrame(g, staticCanvas, L, video, zoom = 1) {
+  drawFrameSrc(g, staticCanvas, L, video, video.videoWidth, video.videoHeight, zoom);
 }
 
 // Draws one picture of the clip (a <video> element or a decoded frame canvas) inside the card frame.
-function drawFrameSrc(g, staticCanvas, L, src, vw, vh) {
+// zoom > 1 scales the picture around the centre of the artwork window and clips it to that window,
+// so the outer edges are slightly cropped.
+function drawFrameSrc(g, staticCanvas, L, src, vw, vh, zoom = 1) {
   const k = L.scale || 1;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.drawImage(staticCanvas, 0, 0);
@@ -128,7 +136,18 @@ function drawFrameSrc(g, staticCanvas, L, src, vw, vh) {
   const s = Math.max(L.mediaW / c.sw, L.mediaH / c.sh);
   const sw = L.mediaW / s;
   const sh = L.mediaH / s;
-  g.drawImage(src, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+  if (zoom !== 1) {
+    g.save();
+    g.beginPath();
+    g.rect(L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+    g.clip();
+    const dw = L.mediaW * zoom;
+    const dh = L.mediaH * zoom;
+    g.drawImage(src, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, L.mediaX + (L.mediaW - dw) / 2, L.mediaY + (L.mediaH - dh) / 2, dw, dh);
+    g.restore();
+  } else {
+    g.drawImage(src, c.sx + (c.sw - sw) / 2, c.sy + (c.sh - sh) / 2, sw, sh, L.mediaX, L.mediaY, L.mediaW, L.mediaH);
+  }
   drawMediaOverlay(g, L);
 }
 
@@ -171,7 +190,7 @@ function waitEncoderRoom(encoder) {
 
 /* ------------------------------ WebCodecs + Mp4Muxer ------------------------------ */
 
-async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted, size) {
+async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, limit, safeOffset, onProgress, throwIfAborted, size, rate = 1) {
   if (typeof VideoEncoder === "undefined") return null;
   const cfg = { codec: size.codec, width: size.w, height: size.h, bitrate: size.bps, framerate: 30 };
   const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
@@ -192,7 +211,9 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
   encoder.configure(cfg);
 
   const fps = 30;
-  const totalFrames = Math.max(1, Math.round(limit * fps));
+  const outLimit = limit / rate; // exported length after the playback speed-up
+  const totalFrames = Math.max(1, Math.round(outLimit * fps));
+  const zoomAt = (t) => reelZoom(outLimit > 0 ? t / outLimit : 0);
   let frameIndex = 0;
   const pushFrame = async (t, drawIt, key) => {
     drawIt();
@@ -200,10 +221,10 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
     encoder.encode(frame, { keyFrame: key || frameIndex % 30 === 0 });
     frame.close();
     frameIndex++;
-    if (frameIndex % 5 === 0) onProgress(Math.min(99, Math.floor((t / limit) * 100)), t, limit);
+    if (frameIndex % 5 === 0) onProgress(Math.min(99, Math.floor((t / outLimit) * 100)), t, outLimit);
     await waitEncoderRoom(encoder);
   };
-  const drawSrc = (src, fw, fh) => drawFrameSrc(g, staticCanvas, L, src, fw, fh);
+  const drawSrc = (src, fw, fh, zoom) => drawFrameSrc(g, staticCanvas, L, src, fw, fh, zoom);
 
   // fast path: decode the clip in order, no seeking for every frame
   let fastDone = false;
@@ -220,15 +241,17 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
           continue;
         }
         const ts = Math.max(0, wc.timestamp - safeOffset);
-        while (frameIndex < totalFrames && frameIndex / fps < ts - 1e-4) {
-          await pushFrame(Math.min(limit, frameIndex / fps), () => drawSrc(cur, fast.w, fast.h), frameIndex === 0);
+        while (frameIndex < totalFrames && (frameIndex / fps) * rate < ts - 1e-4) {
+          const t = Math.min(outLimit, frameIndex / fps);
+          await pushFrame(t, () => drawSrc(cur, fast.w, fast.h, zoomAt(t)), frameIndex === 0);
         }
         fast.sg.drawImage(wc.canvas, 0, 0);
         cur = fast.scratch;
       }
       while (cur && frameIndex < totalFrames) {
         throwIfAborted();
-        await pushFrame(Math.min(limit, frameIndex / fps), () => drawSrc(cur, fast.w, fast.h), frameIndex === 0);
+        const t = Math.min(outLimit, frameIndex / fps);
+        await pushFrame(t, () => drawSrc(cur, fast.w, fast.h, zoomAt(t)), frameIndex === 0);
       }
       fastDone = frameIndex >= totalFrames;
     } catch (e) {
@@ -245,14 +268,14 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
     frameIndex = 0;
     for (let i = 0; i < totalFrames; i++) {
       throwIfAborted();
-      const t = Math.min(limit, i / fps);
-      video.currentTime = safeOffset + t;
+      const t = Math.min(outLimit, i / fps);
+      video.currentTime = safeOffset + t * rate;
       await new Promise((res) => {
         const tm = setTimeout(res, 400);
         video.onseeked = () => { clearTimeout(tm); res(); };
       });
       throwIfAborted();
-      await pushFrame(t, () => drawFrame(g, staticCanvas, L, video), i === 0);
+      await pushFrame(t, () => drawFrame(g, staticCanvas, L, video, zoomAt(t)), i === 0);
     }
   }
 
@@ -266,13 +289,22 @@ async function renderWithWebCodecs(videoBlob, video, canvas, staticCanvas, L, li
       const aEnc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: () => {} });
       aEnc.configure({ codec: "mp4a.40.2", numberOfChannels: 2, sampleRate: 44100, bitrate: 128000 });
       const startSample = Math.floor(safeOffset * 44100);
-      const totalSamples = Math.max(0, Math.min(audioBuf.length - startSample, Math.floor(limit * 44100)));
+      const totalSamples = Math.max(0, Math.min(Math.floor((audioBuf.length - startSample) / rate), Math.floor(outLimit * 44100)));
+      const a = audioBuf.getChannelData(0);
+      const b = audioBuf.getChannelData(ch > 1 ? 1 : 0);
       const step = 1024;
       for (let off = 0; off < totalSamples; off += step) {
         const len = Math.min(step, totalSamples - off);
         const planar = new Float32Array(len * 2);
-        planar.set(audioBuf.getChannelData(0).subarray(startSample + off, startSample + off + len), 0);
-        planar.set(audioBuf.getChannelData(ch > 1 ? 1 : 0).subarray(startSample + off, startSample + off + len), len);
+        for (let i = 0; i < len; i++) {
+          const pos = startSample + (off + i) * rate; // resample so the sound speeds up with the picture
+          const i0 = Math.floor(pos);
+          if (i0 >= audioBuf.length) break;
+          const i1 = Math.min(audioBuf.length - 1, i0 + 1);
+          const f = pos - i0;
+          planar[i] = a[i0] + (a[i1] - a[i0]) * f;
+          planar[len + i] = b[i0] + (b[i1] - b[i0]) * f;
+        }
         const ad = new AudioData({
           format: "f32-planar",
           sampleRate: 44100,
@@ -313,6 +345,9 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
   video.muted = true;
   video.playsInline = true;
   video.preload = "auto";
+  video.playbackRate = REEL_RATE;
+  try { video.preservesPitch = false; } catch (e) { /* ignore */ }
+  try { video.webkitPreservesPitch = false; } catch (e) { /* ignore */ }
   video.setAttribute("playsinline", "");
   video.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
   document.body.appendChild(video);
@@ -344,6 +379,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     }
     const remaining = Math.max(0.5, duration - safeOffset);
     const limit = Math.min(remaining, maxSeconds);
+    const outLimit = limit / REEL_RATE; // exported length: the clip plays REEL_RATE times faster
     const trimmed = remaining > maxSeconds + 0.25;
 
     try {
@@ -384,7 +420,7 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
 
     const sizes = await pickSizes();
     let ctx = build(sizes[0]);
-    let wc = await renderWithWebCodecs(videoBlob, video, ctx.canvas, ctx.staticCanvas, ctx.L, limit, safeOffset, onProgress, throwIfAborted, ctx.size).catch((e) => {
+    let wc = await renderWithWebCodecs(videoBlob, video, ctx.canvas, ctx.staticCanvas, ctx.L, limit, safeOffset, onProgress, throwIfAborted, ctx.size, REEL_RATE).catch((e) => {
       if (e && e.name === "AbortError") throw e;
       return null;
     });
@@ -392,14 +428,14 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       // the sharp 1080 export didn't work on this phone: try the lighter 720 one
       throwIfAborted();
       ctx = build(SIZE_720);
-      wc = await renderWithWebCodecs(videoBlob, video, ctx.canvas, ctx.staticCanvas, ctx.L, limit, safeOffset, onProgress, throwIfAborted, ctx.size).catch((e) => {
+      wc = await renderWithWebCodecs(videoBlob, video, ctx.canvas, ctx.staticCanvas, ctx.L, limit, safeOffset, onProgress, throwIfAborted, ctx.size, REEL_RATE).catch((e) => {
         if (e && e.name === "AbortError") throw e;
         return null;
       });
     }
     if (wc && wc.blob && wc.blob.size > 1000) {
-      onProgress(100, limit, limit);
-      return { blob: wc.blob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(limit), trimmed, hasAudio: wc.hasAudio };
+      onProgress(100, outLimit, outLimit);
+      return { blob: wc.blob, mimeType: "video/mp4", ext: ".mp4", seconds: Math.round(outLimit), trimmed, hasAudio: wc.hasAudio };
     }
     if (ctx.size.w !== SIZE_720.w) ctx = build(SIZE_720); // the live-recording fallback stays at 720 to keep it light
     const { canvas, staticCanvas, L, g } = ctx;
@@ -431,7 +467,8 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       }
     }
 
-    drawFrame(g, staticCanvas, L, video);
+    const reelZoomNow = () => reelZoom(Math.max(0, video.currentTime - safeOffset) / limit);
+    drawFrame(g, staticCanvas, L, video, reelZoom(0));
     const canvasStream = canvas.captureStream(30);
     liveTracks.push(...canvasStream.getVideoTracks(), ...audioTracks);
     const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
@@ -491,22 +528,23 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
       const tick = () => {
         try {
           throwIfAborted();
-          drawFrame(g, staticCanvas, L, video);
           const t = Math.max(0, video.currentTime - safeOffset);
+          const p = Math.min(1, t / limit);
+          drawFrame(g, staticCanvas, L, video, reelZoom(p));
           const now = performance.now();
           if (t > lastT + 0.01) {
             lastT = t;
             lastAdvance = now;
           }
-          const pct = Math.min(99, Math.floor((t / limit) * 100));
+          const pct = Math.min(99, Math.floor(p * 100));
           if (pct !== lastPct) {
             lastPct = pct;
-            onProgress(pct, Math.min(t, limit), limit);
+            onProgress(pct, Math.min(t / REEL_RATE, outLimit), outLimit);
           }
           if (t >= limit - 0.04 || video.ended) return resolve();
           if (!document.hidden) {
             if (now - lastAdvance > 10000) throw new Error("Rendering stalled. Keep the app open while the video renders.");
-            if (now - t0 - hiddenMs > limit * 1000 + 20000) throw new Error("Rendering took too long.");
+            if (now - t0 - hiddenMs > outLimit * 1000 + 20000) throw new Error("Rendering took too long.");
           }
           raf = requestAnimationFrame(tick);
         } catch (e) {
@@ -517,18 +555,18 @@ export async function renderFramedStoryVideo(scene, videoBlob, opts = {}) {
     });
 
     video.pause();
-    drawFrame(g, staticCanvas, L, video);
+    drawFrame(g, staticCanvas, L, video, reelZoomNow());
     try {
       if (recorder.requestData) recorder.requestData();
     } catch (e) { /* ignore */ }
     recorder.stop();
     await stopped;
-    onProgress(100, limit, limit);
+    onProgress(100, outLimit, outLimit);
 
     const type = (recorder.mimeType || mimeType || "video/webm").split(";")[0];
     const blob = new Blob(chunks, { type });
     if (!blob.size) throw new Error("The recording came out empty. Try again.");
-    return { blob, mimeType: type, ext: type.includes("mp4") ? ".mp4" : ".webm", seconds: Math.round(limit), trimmed, hasAudio: audioTracks.length > 0 };
+    return { blob, mimeType: type, ext: type.includes("mp4") ? ".mp4" : ".webm", seconds: Math.round(outLimit), trimmed, hasAudio: audioTracks.length > 0 };
   } finally {
     cancelAnimationFrame(raf);
     if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
